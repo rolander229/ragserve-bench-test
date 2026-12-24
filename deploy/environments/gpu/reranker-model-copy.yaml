@@ -1,0 +1,64 @@
+# 一次性运维 Pod：把 ragbench-standalone 已经下好的 jina-reranker-m0 模型卷
+# 拷进本环境的 ragbench-gpu-reranker-model PVC。
+#
+# 为什么不用 reranker-model-bootstrap.yaml 里的下载 Job：
+#   hf-mirror 把 model.safetensors 302 到 HuggingFace Xet CAS
+#   (cas-bridge.xethub.hf.co)，这个域名在校园网被 TLS 中间人拦截，
+#   而 huggingface_hub 0.36 的 HF_HUB_DISABLE_XET 拦不住 Xet 传输。
+#   两个命名空间的 PVC 都是同一节点 worker-01 上的 local-path hostPath，
+#   所以直接挂 hostPath 本地 cp 最快，也不用动 standalone 命名空间的对象。
+#
+# 用法：
+#   kubectl apply -f reranker-model-copy.yaml
+#   kubectl logs -f -n ragbench-gpu reranker-model-copy
+#   kubectl delete -f reranker-model-copy.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: reranker-model-copy
+  namespace: ragbench-gpu
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: worker-01
+  imagePullSecrets:
+    - name: harbor-credentials
+  securityContext:
+    runAsUser: 0
+    runAsGroup: 0
+  containers:
+    - name: copy
+      image: registry.example.com/ragbench@sha256:19273a4432a1479c704977f7b995e0e46c514e98ec22ec9396cb229c23ca37c9
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - |
+          set -eu
+          echo "== cleaning dst root =="
+          rm -rf /dst/* || true
+          rm -rf /dst/.[!.]* || true
+          ls -la /dst
+          echo "== copying =="
+          cp -a /src/jina-reranker-m0 /dst/
+          sync
+          echo "== after =="
+          ls -la /dst /dst/jina-reranker-m0
+          echo "== checksums (model.safetensors) =="
+          sha256sum /src/jina-reranker-m0/model.safetensors /dst/jina-reranker-m0/model.safetensors
+          echo "COPY_OK"
+      resources:
+        requests: {cpu: 50m, memory: 256Mi}
+        limits: {cpu: "2", memory: 1Gi}
+      volumeMounts:
+        - {name: src, mountPath: /src}
+        - {name: dst, mountPath: /dst}
+  volumes:
+    - name: src
+      hostPath:
+        path: /data/local-path-provisioner/pvc-c94ea64b-c084-4b7e-b657-d10b46369719_ragbench-standalone_ragbench-standalone-reranker-model
+        type: Directory
+    - name: dst
+      hostPath:
+        path: /data/local-path-provisioner/pvc-e246ef88-0da3-4ce9-ade9-508b63a75392_ragbench-lmh_ragbench-gpu-reranker-model
+        type: Directory

@@ -1,0 +1,267 @@
+image:
+  repository: registry.example.com/ragbench
+  tag: mvp-20260805-r2
+  digest: sha256:2e6b02a2c5c11662939e5cca4cf4b23ca28ea31df425bc4c9dee81507bdfe293
+  pullPolicy: Always
+
+imagePullSecrets: []
+
+nodeSelector:
+  kubernetes.io/hostname: worker-01
+
+# 探针。K8s 对没写 timeoutSeconds 的探针按 1s 处理，老模板里的 exec 探针写的是 5s。
+# 这些值在"独占节点"上够用，但在共享节点上偏紧：一次全体冷启动（尤其拆分后 5 个
+# GPU 副本同时装模型）会让 containerd exec 和 pg_isready 一起卡超时，把一堆其实
+# 活着的容器判死重启。共享节点环境在 environments/*/values.yaml 里把这两个值调大。
+probes:
+  # exec / httpGet 探针的统一超时秒数。
+  timeoutSeconds: 5
+  # true = gRPC 服务的 liveness 换成 tcpSocket（kubelet 直接 dial 端口，不 fork python、
+  # 不经过 containerd exec），节点卡顿时不会误判。readiness 仍然走真 gRPC health。
+  grpcLivenessTcpSocket: false
+  # 非 GPU 服务（gateway / retrieval / ingestion）的 startupProbe 窗口 = 两者相乘。
+  # 默认 5×30 = 150s，够独占节点用；共享节点上一次全体冷启动里 gateway 启动要 46s
+  # （首启还要现场编译字节码 + 节点在装 5 份模型），窗口会被顶穿。
+  startupPeriodSeconds: 5
+  startupFailureThreshold: 30
+
+# 容器内 python 运行时调优。镜像的 Dockerfile 设了 PYTHONDONTWRITEBYTECODE=1，副作用有两个：
+#   1. 每个 python 进程启动都要重新编译一遍 import（探针脚本实测 ~1.0s，写了字节码后 ~0.5s）；
+#   2. numba（librosa 的依赖）的 cache locator 直接失效，`import librosa` 抛
+#      "cannot cache function '__o_fold': no locator available"，音频摄取必挂。
+# 打开后：允许写字节码 + 把缓存指向可写的 /tmp（容器是 readOnlyRootFilesystem，写不进
+# site-packages）。不需要动镜像。
+pythonTuning:
+  enabled: false
+
+gateway:
+  # Gateway-only overrides avoid restarting GPU workers when changing the answer model.
+  image: {}
+  generation: {}
+  replicas: 1
+  # uvicorn worker 数。单 worker 时并发的多跳查询会把 /health/ready 拖到超时，
+  # Pod 被摘出 Endpoints（NodePort 直接拒连）——2026-10-11 无人值守跑批就是这么
+  # 全军覆没的。这里可配，默认仍是 1。
+  workers: 1
+  tmpSizeLimit: 128Mi
+  service:
+    type: NodePort
+    port: 8000
+    nodePort: 30082
+  resources:
+    requests: {cpu: 200m, memory: 512Mi, ephemeral-storage: 128Mi}
+    limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 256Mi}
+
+embedding:
+  replicas: 1
+  port: 50051
+  # 模态拆分：key 是服务模态（text/image/audio/video/composite），value 是副本数。
+  # 留空 = 渲染一个不限模态的 Deployment + Service（拆分前的行为，客户端也只用总入口）。
+  # 非空时每个 key 各自渲染一个 Deployment + Service，Pod 内 RAG_EMBEDDING_MODALITY
+  # 被锁到该模态，别的模态打进来会立刻以 InvalidArgument 拒绝。value 为 0 的 key
+  # 不渲染（网关/摄取侧该模态的请求会回退到 fallbackModality 那个副本）。
+  # 注意：每个副本都会独占用一个 nvidia.com/gpu 槽位和一份模型显存。
+  modalities: {}
+  # 某个模态没有副本时，客户端把它的请求发到哪个副本。目标必须存在，这样报错是
+  # "副本不接受该模态"（可定位）而不是 DNS 解析失败。
+  fallbackModality: text
+  # 非空即解除 MPS 给本 client 的显存上限（值本身不生效，见
+  # deploy/environments/gpu/README.md 坑 7）。留空 = 继承服务端默认（设备总显存/replicas）。
+  mpsPinnedDeviceMemLimit: ""
+  # 在线查询与批量摄取各自独立的并发额度；两者之和即原来那个全局
+  # maxConcurrency（默认 1+1=2），所以拆分本身不会抬高并发推理数量。
+  queryConcurrency: 1
+  documentConcurrency: 1
+  maxConcurrency: 2
+  maxBatchSize: 16
+  batchWaitMs: 5
+  queueSize: 128
+  image: {}
+  gpu:
+    enabled: false
+    resource: nvidia.com/gpu
+  resources:
+    requests: {cpu: "1", memory: 3Gi}
+    limits: {cpu: 1500m, memory: 5Gi}
+
+retrieval:
+  replicas: 1
+  port: 50052
+  resources:
+    requests: {cpu: 300m, memory: 1Gi}
+    limits: {cpu: 750m, memory: 2Gi}
+
+reranker:
+  dualView: false
+  retrievalRankWeight: 1.0
+  enabled: false
+  port: 50054
+  target: ""
+  image: {}
+  modelPath: /models/jina-reranker-m0
+  modelRevision: 94bfe0aeb2d4dd7978362699cddd5893d4e0adc8
+  maxConcurrency: 1
+  batchSize: 1
+  maxCandidates: 50
+  maxImageEdge: 1280
+  # 非空即解除 MPS 给本 reranker client 的显存上限（值本身不生效，见
+  # deploy/environments/gpu/README.md 坑 7）。留空 = 继承服务端默认（设备总显存/replicas）。
+  mpsPinnedDeviceMemLimit: ""
+  textMaxLength: 1024
+  imageMaxLength: 2048
+  timeoutSeconds: 15
+  gpu:
+    enabled: false
+    resource: nvidia.com/gpu
+  resources:
+    requests: {cpu: 1, memory: 8Gi}
+    limits: {cpu: 2, memory: 12Gi}
+
+milvus:
+  enabled: false
+  mode: lite
+  host: ""
+  port: 19530
+  tokenSecret: ""
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {cpu: 1, memory: 2Gi}
+  persistence:
+    size: 20Gi
+    storageClass: local-path
+
+ingestion:
+  replicas: 1
+  rpcBatchSize: 8
+  staleAfterSeconds: 60
+  recoveryIntervalSeconds: 15
+  jobHeartbeatSeconds: 10
+  heartbeatSeconds: 5
+  heartbeatMaxAgeSeconds: 30
+  resources:
+    requests: {cpu: 200m, memory: 512Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+mediaPreprocess:
+  enabled: true
+  replicas: 1
+  port: 50055
+  maxConcurrency: 1
+  image: {}
+  # 语义同 embedding.mpsPinnedDeviceMemLimit。
+  mpsPinnedDeviceMemLimit: ""
+  # 默认按 CPU 跑（chart 默认镜像里没有 CUDA 版 torch）。要上 GPU 的环境
+  # 把 enabled 打开并换成 GPU 镜像，模板会往 requests/limits 里补 nvidia.com/gpu。
+  gpu:
+    enabled: false
+    resource: nvidia.com/gpu
+  resources:
+    requests: {cpu: 1, memory: 2Gi}
+    limits: {cpu: 2, memory: 4Gi}
+
+postgres:
+  image:
+    repository: registry.example.com/ragbench/postgres
+    tag: 16-bookworm
+    digest: sha256:eb5185b1e6b8e3597076c8d0fd4493b12166b3ce559c36cf05d5ff683eb36802
+    pullPolicy: Always
+  database: ragbench
+  username: ragbench
+  secret:
+    name: rag-repro-postgres
+    passwordKey: password
+    dsnKey: dsn
+  storage: 5Gi
+  storageClass: local-path
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+config:
+  imageTextRetrievalEnabled: false
+  grpcMaxMessageBytes: 33554432
+  maxUploadBytes: 10485760
+  maxQueryChars: 32000
+  contextMaxChars: 12000
+  rrfK0: 60
+  rrfFusionWeight: 2
+  # 多跳 L2 停止阈值（默认不配置 = 规则关闭）。reranker 返回原始 compute_score（未过
+  # sigmoid），量纲随模型/语料漂移，必须按环境实测标定后再开；给空字符串等同于不配置。
+  # multihopSaturationThreshold: 0.85
+  # multihopDriftThreshold: 0.6
+  embeddingModel: jinaai/jina-embeddings-v5-omni-nano-retrieval
+  modelRevision: ""
+  pipelineRevision: ragbench-single-round-v1
+  modelPath: /models/jina-embeddings-v5-omni-nano-retrieval
+  device: cpu
+  textChunkSize: 512
+  textChunkOverlap: 128
+  pdfDpi: 200
+  mediaSegmentSeconds: 10
+  mediaOverlapSeconds: 2
+  mediaFramesPerSegment: 8
+  mediaSampleRate: 16000
+  mediaMaxPartBytes: 10485760
+  mediaMaxImagePixels: 16777216
+  mediaMaxImageEdge: 8192
+  mediaAsrModel: openai/whisper-small
+  mediaAsrRevision: 973afd24965f72e36ca33b3055d56a652f456b4d
+  mediaVisionModel: HuggingFaceTB/SmolVLM-500M-Instruct
+  mediaVisionRevision: a7da5b986cb59b408707209984f360a5f4ad7e47
+  mediaEnableAsr: true
+  mediaEnableVision: true
+  mediaPreprocessTimeoutSeconds: 120
+  mediaPreprocessRetries: 2
+  ingestionJobTimeoutSeconds: 120
+  mediaMaxAudioSeconds: 600
+  mediaMaxVideoSeconds: 300
+  mediaMaxVideoFps: 30
+  vectorStoreUri: /data/milvus/ragbench.db
+  vectorStoreSecure: false
+  vectorStoreDbName: ""
+  vectorStoreTokenSecret: ""
+  collectionName: multimodal_docs_v2
+  metadataBackend: postgres
+  objectStoreBackend: postgres
+  generationBaseUrl: https://generation.example.com
+  # Optional in-cluster Generation gRPC service. Leave empty when using the
+  # OpenAI-compatible HTTP backend above.
+  generationGrpcTarget: ""
+  generationModel: claude-haiku-4-5-20251001
+  generationTimeoutSeconds: 30
+  generationMaxTokens: 2048
+  generationExtraBody: {}
+  generationActiveProbe: false
+  generationProbeTimeoutSeconds: 2
+  generationApiKeySecret:
+    name: rag-repro-generation
+    key: api-key
+
+persistence:
+  model:
+    existingClaim: rag-repro-model
+  mediaModel:
+    existingClaim: ""
+    size: 8Gi
+    storageClass: local-path
+  milvus:
+    size: 10Gi
+    storageClass: local-path
+  reranker:
+    existingClaim: ""
+    size: 12Gi
+    storageClass: local-path
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+  seccompProfile:
+    type: RuntimeDefault

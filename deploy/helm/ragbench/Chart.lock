@@ -1,0 +1,6 @@
+dependencies:
+- name: milvus
+  repository: https://milvus-io.github.io/milvus-helm/
+  version: 4.0.31
+digest: sha256:5fa7d0e60ae0673074d1d4c812312b05a3fe4ac8edad1072b52315f38c59093b
+generated: "2026-08-24T14:03:12.408712407+08:00"

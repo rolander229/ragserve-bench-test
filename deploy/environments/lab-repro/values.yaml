@@ -1,0 +1,52 @@
+# Verified fresh-cluster baseline (ragbench-repro / rag-repro).
+# Secrets are created out-of-band and must never be committed.
+image:
+  repository: registry.example.com/ragbench
+  tag: mvp-20260805-r2
+  digest: sha256:2e6b02a2c5c11662939e5cca4cf4b23ca28ea31df425bc4c9dee81507bdfe293
+  pullPolicy: Always
+
+imagePullSecrets: []
+
+nodeSelector:
+  kubernetes.io/hostname: worker-01
+
+gateway:
+  service:
+    type: NodePort
+    port: 8000
+    nodePort: 30082
+
+postgres:
+  image:
+    repository: registry.example.com/ragbench/postgres
+    tag: 16-bookworm
+    digest: sha256:eb5185b1e6b8e3597076c8d0fd4493b12166b3ce559c36cf05d5ff683eb36802
+    pullPolicy: Always
+  secret:
+    name: rag-repro-postgres
+
+config:
+  embeddingModel: jinaai/jina-embeddings-v5-omni-nano-retrieval
+  modelRevision: 1aaf4d00a5959bdd9fc88108cc0cfb8a5863320c
+  pipelineRevision: ragbench-single-round-v1
+  textChunkSize: 512
+  textChunkOverlap: 128
+  pdfDpi: 200
+  modelPath: /models/jina-embeddings-v5-omni-nano-retrieval
+  device: cpu
+  vectorStoreUri: /data/milvus/ragbench.db
+  metadataBackend: postgres
+  objectStoreBackend: postgres
+  generationBaseUrl: https://generation.example.com
+  generationModel: claude-haiku-4-5-20251001
+  generationApiKeySecret:
+    name: rag-repro-generation
+    key: api-key
+
+persistence:
+  model:
+    existingClaim: rag-repro-model
+  milvus:
+    size: 10Gi
+    storageClass: local-path

@@ -1,0 +1,43 @@
+# Archived monolith manifest; not the current deployment baseline.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ragbench-ingestion
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 10001
+      imagePullSecrets:
+        - name: harbor-credentials
+      containers:
+        - name: ingestion
+          image: registry.example.com/ragbench:dev
+          imagePullPolicy: Always
+          command: [python, scripts/ingest.py]
+          args: [--input, /data/documents]
+          envFrom:
+            - configMapRef:
+                name: ragbench-config
+          resources:
+            requests:
+              cpu: "1"
+              memory: 3Gi
+            limits:
+              cpu: "2"
+              memory: 6Gi
+          volumeMounts:
+            - name: model
+              mountPath: /models
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: ragbench-model
+        - name: data
+          persistentVolumeClaim:
+            claimName: ragbench-data

@@ -1,0 +1,169 @@
+# ragbench-gpu 的多媒体模型卷 + 一次性下载 Job。
+#
+# 为什么需要它：ingestion 处理图片/PDF 页时会要求每个视觉分段都有 derived_text
+# （src/ingestion/remote_worker.py:417），而这份文本只能由 SmolVLM 产生。
+# mediaPreprocess 组件不开、或者模型不在本地，PDF 和图片就永远 ingest 失败。
+#
+# 为什么模型必须预先落盘：SmolVLMVision 用 local_files_only=True 加载，启动时会
+# 被强制成 HF_HUB_OFFLINE=1（src/ingestion/media_preprocess.py:120），运行时根本
+# 不会联网下载；而且 ingestion/media-preprocess 的容器是 readOnlyRootFilesystem，
+# HF 缓存目录写不进去。所以只能预先灌进这个卷。
+#
+# 为什么要自己拼 CA bundle：校园网对 huggingface.co 做了 TLS 中间人（链上是
+# `Scholar Service v1` / `Scholar Root CA v1`，自签根），容器里的系统 CA 不认它，
+# 直接跑会 `CERTIFICATE_VERIFY_FAILED: self-signed certificate in certificate chain`。
+# 与其关掉校验，这里在运行时把服务器链里的根证书取出来拼进系统 bundle，校验仍然开着。
+# 顺带一提 hf-mirror.com 不可用：它的 config 能取，但大文件会 302 到
+# cas-bridge.xethub.hf.co，那个域名同样被中间人，且 hf-mirror 对 python-urllib 的
+# UA 直接回 Cloudflare 1010。
+#
+# 用法：先 apply 本文件，等 Job Complete，再把 values.yaml 里
+# mediaPreprocess.enabled 打开并指向 ragbench-gpu-media-model。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ragbench-gpu-media-model
+  namespace: ragbench-gpu
+  labels:
+    app.kubernetes.io/name: ragbench
+    app.kubernetes.io/instance: ragbench-gpu
+    app.kubernetes.io/component: media-model
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ragbench-gpu-media-model-download
+  namespace: ragbench-gpu
+  labels:
+    app.kubernetes.io/name: ragbench
+    app.kubernetes.io/instance: ragbench-gpu
+    app.kubernetes.io/component: media-model-bootstrap
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ragbench
+        app.kubernetes.io/instance: ragbench-gpu
+        app.kubernetes.io/component: media-model-bootstrap
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/hostname: worker-01
+      imagePullSecrets:
+        - name: harbor-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: downloader
+          # 用 CPU 镜像：它带 huggingface_hub，且 uid 10001 与 media-preprocess 一致，
+          # 免得卷里文件的属主对不上。
+          image: registry.example.com/ragbench@sha256:5598cedd13cb133807de5483636b0ef146f4a60eb53feb3cfd251d55dd5fc0c3
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              # 校园网对 huggingface.co 做了 TLS 中间人（链上是 Scholar Root CA v1），
+              # 容器里的系统 CA 不认它。这里把服务器链里的根证书拼进 bundle，
+              # 校验仍然是开着的，不是 verify=False。
+              openssl s_client -showcerts -connect huggingface.co:443 \
+                -servername huggingface.co </dev/null 2>/dev/null \
+                | awk '/BEGIN CERT/,/END CERT/' > /tmp/chain.pem
+              cat /etc/ssl/certs/ca-certificates.crt /tmp/chain.pem > /tmp/ca-bundle.pem
+              export REQUESTS_CA_BUNDLE=/tmp/ca-bundle.pem
+              export SSL_CERT_FILE=/tmp/ca-bundle.pem
+
+              # 不用 snapshot_download：它在 local_dir 模式下把仓库里的非 LFS 小文件
+              # 写成了 0 字节（config.json / tokenizer.json 等全部为空，只有
+              # model.safetensors 完整），加载时会在 json.loads 上炸。这里改成自己
+              # 按 API 列文件、逐个流式下载并校验字节数，每一步都可验证。
+              cat > /tmp/fetch.py <<'PYEOF'
+              import json, os, ssl, sys, urllib.request
+              from pathlib import Path
+
+              CA = "/tmp/ca-bundle.pem"
+              ctx = ssl.create_default_context(cafile=CA)
+              HUB = "https://huggingface.co"
+              UA = {"User-Agent": "ragbench-media-bootstrap/1"}
+
+              def get_json(url):
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=UA),
+                                              timeout=60, context=ctx) as r:
+                      return json.loads(r.read())
+
+              def download(url, dest):
+                  tmp = Path(str(dest) + ".part")
+                  got = 0
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=UA),
+                                              timeout=120, context=ctx) as r:
+                      expected = int(r.headers.get("Content-Length") or 0)
+                      with open(tmp, "wb") as fh:
+                          while True:
+                              block = r.read(1 << 20)
+                              if not block:
+                                  break
+                              fh.write(block)
+                              got += len(block)
+                  if expected and got != expected:
+                      raise SystemExit(f"size mismatch for {dest}: got {got}, expected {expected}")
+                  if got == 0:
+                      raise SystemExit(f"empty download for {dest}")
+                  os.replace(tmp, dest)
+                  return got
+
+              def fetch(repo_id, revision, out_dir, suffixes):
+                  out = Path(out_dir)
+                  out.mkdir(parents=True, exist_ok=True)
+                  meta = get_json(f"{HUB}/api/models/{repo_id}/revision/{revision}")
+                  files = [s["rfilename"] for s in meta.get("siblings", [])]
+                  keep = [f for f in files
+                          if f.endswith(suffixes) and "/" not in f]
+                  if not keep:
+                      raise SystemExit(f"no matching files for {repo_id}")
+                  total = 0
+                  for name in sorted(keep):
+                      url = f"{HUB}/{repo_id}/resolve/{revision}/{name}"
+                      n = download(url, out / name)
+                      total += n
+                      print(f"  {name}  {n/1e6:.2f}MB", flush=True)
+                  (out / ".ragbench-model-revision").write_text(
+                      f"{repo_id}\n{revision}\n", encoding="utf-8")
+                  print(f"{repo_id}: {len(keep)} files, {total/1e6:.1f}MB", flush=True)
+
+              fetch("HuggingFaceTB/SmolVLM-500M-Instruct",
+                    "a7da5b986cb59b408707209984f360a5f4ad7e47",
+                    "/models/SmolVLM-500M-Instruct",
+                    (".json", ".txt", ".py", ".safetensors"))
+              fetch("openai/whisper-small",
+                    "973afd24965f72e36ca33b3055d56a652f456b4d",
+                    "/models/whisper-small",
+                    (".json", ".txt", ".safetensors"))
+              PYEOF
+              rm -rf /models/SmolVLM-500M-Instruct /models/whisper-small
+              python /tmp/fetch.py
+              echo "=== 落盘结果 ==="
+              du -sh /models/* ; ls -la /models/SmolVLM-500M-Instruct | head -20
+          env:
+            - {name: HOME, value: /tmp/home}
+            - {name: XDG_CACHE_HOME, value: /tmp/cache}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+          volumeMounts:
+            - {name: model, mountPath: /models}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: ragbench-gpu-media-model
+        - {name: tmp, emptyDir: {}}

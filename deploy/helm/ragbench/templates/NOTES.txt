@@ -1,0 +1,4 @@
+The text RAG API is exposed on NodePort {{ .Values.gateway.service.nodePort }}.
+
+Before installation, create {{ .Values.postgres.secret.name }} with the
+{{ .Values.postgres.secret.passwordKey }} and {{ .Values.postgres.secret.dsnKey }} keys.

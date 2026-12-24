@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["image", "gateway", "embedding", "retrieval", "ingestion", "mediaPreprocess", "postgres", "config", "persistence"],
+  "properties": {
+    "image": {"$ref": "#/$defs/image"},
+    "gateway": {
+      "type": "object",
+      "required": ["replicas", "tmpSizeLimit", "service", "resources"],
+      "properties": {"replicas": {"const": 1}}
+    },
+    "embedding": {"type": "object", "required": ["replicas", "port", "resources", "gpu"]},
+    "retrieval": {
+      "type": "object",
+      "required": ["replicas", "port", "resources"],
+      "properties": {"replicas": {"const": 1}}
+    },
+    "ingestion": {"type": "object", "required": ["replicas", "rpcBatchSize", "staleAfterSeconds", "jobHeartbeatSeconds", "resources"]},
+    "mediaPreprocess": {"type": "object", "required": ["enabled", "replicas", "port", "resources"], "properties": {"maxConcurrency": {"type": "integer", "minimum": 1, "maximum": 64}}},
+    "postgres": {
+      "type": "object",
+      "required": ["image", "database", "username", "secret", "storage", "storageClass", "resources"],
+      "properties": {"image": {"$ref": "#/$defs/image"}}
+    },
+    "config": {
+      "type": "object",
+      "required": ["grpcMaxMessageBytes", "maxUploadBytes", "vectorStoreUri", "metadataBackend", "objectStoreBackend"],
+      "properties": {
+        "maxUploadBytes": {"type": "integer", "minimum": 1024, "maximum": 10485760},
+        "embeddingModel": {"type": "string", "minLength": 1},
+        "modelRevision": {"type": "string"},
+        "pipelineRevision": {"type": "string", "minLength": 1},
+        "textChunkSize": {"type": "integer", "minimum": 1},
+        "textChunkOverlap": {"type": "integer", "minimum": 0},
+        "pdfDpi": {"type": "integer", "minimum": 1},
+        "mediaSegmentSeconds": {"type": "number", "exclusiveMinimum": 0},
+        "mediaOverlapSeconds": {"type": "number", "minimum": 0},
+        "mediaFramesPerSegment": {"type": "integer", "minimum": 1},
+        "mediaSampleRate": {"type": "integer", "minimum": 8000},
+        "mediaMaxPartBytes": {"type": "integer", "minimum": 1024},
+        "mediaMaxImagePixels": {"type": "integer", "minimum": 1},
+        "mediaMaxImageEdge": {"type": "integer", "minimum": 1},
+        "mediaAsrModel": {"type": "string", "minLength": 1},
+        "mediaAsrRevision": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "mediaVisionModel": {"type": "string", "minLength": 1},
+        "mediaVisionRevision": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "mediaEnableAsr": {"type": "boolean"},
+        "mediaEnableVision": {"type": "boolean"},
+        "mediaPreprocessTimeoutSeconds": {"type": "number", "exclusiveMinimum": 0},
+        "mediaPreprocessRetries": {"type": "integer", "minimum": 0, "maximum": 5},
+        "mediaMaxAudioSeconds": {"type": "number", "exclusiveMinimum": 0},
+        "mediaMaxVideoSeconds": {"type": "number", "exclusiveMinimum": 0},
+        "mediaMaxVideoFps": {"type": "number", "exclusiveMinimum": 0},
+        "maxQueryChars": {"type": "integer", "minimum": 1},
+        "contextMaxChars": {"type": "integer", "minimum": 0},
+        "rrfK0": {"type": "integer", "minimum": 1},
+        "rrfFusionWeight": {"type": "number", "minimum": 0},
+        "vectorStoreUri": {"type": "string", "minLength": 1},
+        "vectorStoreSecure": {"type": "boolean"},
+        "vectorStoreDbName": {"type": "string"},
+        "metadataBackend": {"const": "postgres"},
+        "objectStoreBackend": {"const": "postgres"}
+      }
+    },
+    "persistence": {"type": "object", "required": ["model", "milvus"], "properties": {"mediaModel": {"type": "object", "properties": {"existingClaim": {"type": "string"}, "size": {"type": "string", "minLength": 1}, "storageClass": {"type": "string", "minLength": 1}}}}},
+    "milvus": {"type": "object", "required": ["enabled", "mode", "port", "resources", "persistence"]},
+    "reranker": {"type": "object", "required": ["enabled", "port", "resources", "gpu", "modelPath", "modelRevision"]},
+    "containerSecurityContext": {
+      "type": "object",
+      "required": ["allowPrivilegeEscalation", "readOnlyRootFilesystem"],
+      "properties": {
+        "allowPrivilegeEscalation": {"const": false},
+        "readOnlyRootFilesystem": {"const": true}
+      }
+    }
+  },
+  "$defs": {
+    "image": {
+      "type": "object",
+      "required": ["repository", "tag", "digest", "pullPolicy"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[a-zA-Z0-9.-]+/"},
+        "tag": {"type": "string", "minLength": 1},
+        "digest": {"type": "string", "pattern": "^$|^sha256:[a-fA-F0-9]{64}$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    }
+  }
+}

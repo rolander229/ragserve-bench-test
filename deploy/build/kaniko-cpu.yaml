@@ -1,0 +1,90 @@
+# 集群内构建 CPU 镜像（gateway / ingestion / retrieval 都用它）。
+#
+# 为什么在集群里建：节点上只有 containerd、没有 docker daemon，而校园网里本机直连
+# Harbor 不通，集群节点反而推得动也拉得动；上游 pypi / Docker Hub 从集群里也不通，
+# 所以下面把索引换成了镜像源（见 commit 41696e1）。
+#
+# 前置：PVC gpu-build-workspace 里已经有源码（怎么灌见同目录 README），secret
+# harbor-credentials 存在。
+#
+# 用 `kubectl create -f` 而不是 `kubectl apply`：metadata.generateName 让每次构建
+# 产生一个新 Job，apply 会因为字段不可变而报错。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: ragbench-kaniko-cpu-
+  namespace: ragbench-gpu
+  labels:
+    app.kubernetes.io/component: image-build
+spec:
+  backoffLimit: 0
+  # 卡住就自己死掉，不要无限占着节点
+  activeDeadlineSeconds: 5400
+  # 构建完 1 小时连同 Pod 一起清理
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: image-build
+    spec:
+      restartPolicy: Never
+      # PVC 是 local-path，必须落到同一个节点
+      nodeSelector:
+        kubernetes.io/hostname: worker-01
+      imagePullSecrets:
+        - name: harbor-credentials
+      containers:
+        - name: kaniko
+          image: gcr.io/kaniko-project/executor:v1.23.2-debug
+          # kaniko 镜像的默认 entrypoint 就是 /kaniko/executor
+          args:
+            - --context=dir:///workspace
+            - --dockerfile=/workspace/Dockerfile
+            # ↓ 每次构建改这里的 tag
+            - --destination=registry.example.com/ragbench:cpu-20261012-l1l3
+            - --digest-file=/workspace/cpu.digest
+            # Dockerfile 的 FROM python:3.11-slim 要回 Docker Hub，而集群里
+            # index.docker.io 的 DNS 直接解析不了（2026-09-28 实测，报
+            # `dial tcp: lookup index.docker.io on 10.96.0.10:53: no such host`）。
+            # daocloud 这个镜像站可达（v2 握手返回 401，取 manifest 正常），
+            # 不挂 mirror 的话第一步就失败。
+            - --registry-mirror=docker.m.daocloud.io
+            - --build-arg=PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+            # +cpu 版的 torch 只有 download.pytorch.org 和少数镜像站有；官方站从
+            # 集群里实测持续速率只有 ~66KB/s（176MB 要跑 40 分钟以上），而构建的
+            # activeDeadlineSeconds 是 5400，必被砍。上交镜像实测 21MB/s，且它是
+            # 标准 PEP 503 索引、wheel 的 sha256 与官方逐字节一致（2026-09-28 核对）。
+            - --build-arg=TORCH_INDEX_URL=https://mirror.sjtu.edu.cn/pytorch-wheels/cpu
+            - --skip-unused-stages=true
+            # 缓存仓库是提速关键，别删
+            - --cache=true
+            - --cache-repo=registry.example.com/ragbench/cache
+            - --compressed-caching=false
+            # 默认的 full 快照每次 RUN/COPY 都要把整个镜像文件系统重新读一遍算哈希。
+            # worker-01 的盘是和另外 70 多个 pod 共用的（2026-10-01 实测 PSI io
+            # full=37%），一次全量扫描要读 ~1.5MB/s、能卡 40 分钟以上；redo 只
+            # 重算 mtime/size 变过的文件，装完依赖那一层之后剩下的层基本是秒过。
+            - --snapshot-mode=redo
+            - --verbosity=info
+          env:
+            # 推 registry 时 http2 客户端偶发 RST，关掉更稳
+            - name: GODEBUG
+              value: http2client=0
+          resources:
+            requests: {cpu: 100m, memory: 1Gi}
+            limits: {cpu: "4", memory: 8Gi}
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: docker-config
+              mountPath: /kaniko/.docker
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: gpu-build-workspace
+        - name: docker-config
+          secret:
+            secretName: harbor-credentials
+            items:
+              - key: .dockerconfigjson
+                path: config.json

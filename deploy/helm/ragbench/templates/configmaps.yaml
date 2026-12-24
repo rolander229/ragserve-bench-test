@@ -1,0 +1,198 @@
+{{- $generation := mergeOverwrite (deepCopy .Values.config) (.Values.gateway.generation | default dict) -}}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ include "ragbench.fullname" . }}-gateway}
+data:
+  RAG_DEPLOYMENT_MODE: remote
+{{- include "ragbench.embeddingTargets" . | trim | nindent 2 }}
+  RAG_RETRIEVAL_GRPC_TARGET: {{ printf "%s-retrieval:%v" (include "ragbench.fullname" .) .Values.retrieval.port | quote }}
+  RAG_MEDIA_PREPROCESS_GRPC_TARGET: {{ if .Values.mediaPreprocess.enabled }}{{ printf "%s-media-preprocess:%v" (include "ragbench.fullname" .) .Values.mediaPreprocess.port | quote }}{{ else }}""{{ end }}
+  RAG_MEDIA_PREPROCESS_TIMEOUT_SECONDS: {{ .Values.config.mediaPreprocessTimeoutSeconds | default 120 | quote }}
+  RAG_MEDIA_PREPROCESS_RETRIES: {{ .Values.config.mediaPreprocessRetries | default 2 | quote }}
+  RAG_MEDIA_ASR_MODEL: {{ .Values.config.mediaAsrModel | default "openai/whisper-small" | quote }}
+  RAG_MEDIA_ASR_REVISION: {{ .Values.config.mediaAsrRevision | default "973afd24965f72e36ca33b3055d56a652f456b4d" | quote }}
+  RAG_MEDIA_VISION_MODEL: {{ .Values.config.mediaVisionModel | default "HuggingFaceTB/SmolVLM-500M-Instruct" | quote }}
+  RAG_MEDIA_VISION_REVISION: {{ .Values.config.mediaVisionRevision | default "a7da5b986cb59b408707209984f360a5f4ad7e47" | quote }}
+  # 这里不要写 `| default true`：Helm 的 default 把 false 也当成空值，会导致
+  # 环境 values 里写 mediaEnableAsr=false 完全失效、永远渲染成 true。
+  # 默认值由 chart 自己的 values.yaml 提供（两个都是 true）。
+  RAG_MEDIA_ENABLE_ASR: {{ .Values.config.mediaEnableAsr | quote }}
+  RAG_MEDIA_ENABLE_VISION: {{ .Values.config.mediaEnableVision | quote }}
+  RAG_RERANKER_GRPC_TARGET: {{ default (printf "%s-reranker:%v" (include "ragbench.fullname" .) .Values.reranker.port) .Values.reranker.target | quote }}
+  RAG_RERANKER_ENABLED: {{ .Values.reranker.enabled | quote }}
+  RAG_RERANKER_TIMEOUT_SECONDS: {{ .Values.reranker.timeoutSeconds | quote }}
+  RAG_GRPC_MAX_MESSAGE_BYTES: {{ printf "%d" (int64 .Values.config.grpcMaxMessageBytes) | quote }}
+  RAG_MAX_UPLOAD_BYTES: {{ printf "%d" (int64 .Values.config.maxUploadBytes) | quote }}
+  RAG_MAX_QUERY_CHARS: {{ printf "%d" (int64 (.Values.config.maxQueryChars | default 32000)) | quote }}
+  RAG_CONTEXT_MAX_CHARS: {{ printf "%d" (int64 (.Values.config.contextMaxChars | default 12000)) | quote }}
+  RAG_RRF_K0: {{ .Values.config.rrfK0 | default 60 | quote }}
+  RAG_RRF_FUSION_WEIGHT: {{ .Values.config.rrfFusionWeight | default 2 | quote }}
+  # 多跳 L2 停止阈值：只在环境 values 显式给数值时才渲染。留空则这两个变量不存在，
+  # 网关侧就是 None（规则关闭）——不要渲染成空字符串，那会被当成未配置（settings 有
+  # 兜底），但真给错值仍会让启动失败。
+  {{- if not (kindIs "invalid" .Values.config.multihopSaturationThreshold) }}
+  RAG_MULTIHOP_SATURATION_THRESHOLD: {{ .Values.config.multihopSaturationThreshold | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .Values.config.multihopDriftThreshold) }}
+  RAG_MULTIHOP_DRIFT_THRESHOLD: {{ .Values.config.multihopDriftThreshold | quote }}
+  {{- end }}
+  RAG_EMBEDDING_MODEL: {{ .Values.config.embeddingModel | default "jinaai/jina-embeddings-v5-omni-nano-retrieval" | quote }}
+  RAG_MODEL_REVISION: {{ .Values.config.modelRevision | default "" | quote }}
+  RAG_PIPELINE_REVISION: {{ .Values.config.pipelineRevision | default "ragbench-single-round-v1" | quote }}
+  RAG_METADATA_BACKEND: postgres
+  RAG_OBJECT_STORE_BACKEND: postgres
+  RAG_GENERATION_BASE_URL: {{ $generation.generationBaseUrl | quote }}
+  RAG_GENERATION_GRPC_TARGET: {{ $generation.generationGrpcTarget | default "" | quote }}
+  RAG_GENERATION_MODEL: {{ $generation.generationModel | quote }}
+  RAG_GENERATION_TIMEOUT_SECONDS: {{ $generation.generationTimeoutSeconds | quote }}
+  RAG_GENERATION_ENABLE_VISION: {{ $generation.generationEnableVision | default false | quote }}
+  RAG_GENERATION_MAX_TOKENS: {{ $generation.generationMaxTokens | default 2048 | quote }}
+  RAG_GENERATION_EXTRA_BODY: {{ $generation.generationExtraBody | default dict | toJson | quote }}
+  RAG_GENERATION_ACTIVE_PROBE: {{ $generation.generationActiveProbe | default false | quote }}
+  RAG_GENERATION_PROBE_TIMEOUT_SECONDS: {{ $generation.generationProbeTimeoutSeconds | default 2 | quote }}
+
+{{- if empty .Values.embedding.modalities }}
+---
+{{ include "ragbench.embeddingConfigMap" (dict "root" $ "name" "" "modality" "") }}
+{{- else }}
+{{- range $modality, $replicas := .Values.embedding.modalities }}
+{{- if gt (int $replicas) 0 }}
+---
+{{ include "ragbench.embeddingConfigMap" (dict "root" $ "name" (printf "-%s" $modality) "modality" $modality) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.reranker.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ include "ragbench.fullname" . }}-reranker}
+data:
+  RAG_MODEL_PATH: {{ .Values.reranker.modelPath | quote }}
+  RAG_RERANKER_MODEL_PATH: {{ .Values.reranker.modelPath | quote }}
+  RAG_RERANKER_MODEL_REVISION: {{ .Values.reranker.modelRevision | quote }}
+  RAG_DEVICE: {{ .Values.config.device | quote }}
+  RAG_GRPC_PORT: {{ .Values.reranker.port | quote }}
+  RAG_GRPC_MAX_MESSAGE_BYTES: {{ printf "%d" (int64 .Values.config.grpcMaxMessageBytes) | quote }}
+  RAG_RERANKER_MAX_CONCURRENCY: {{ .Values.reranker.maxConcurrency | quote }}
+  RAG_RERANKER_BATCH_SIZE: {{ .Values.reranker.batchSize | quote }}
+  RAG_RERANKER_MAX_CANDIDATES: {{ .Values.reranker.maxCandidates | quote }}
+  RAG_RERANKER_MAX_IMAGE_EDGE: {{ .Values.reranker.maxImageEdge | quote }}
+  RAG_RERANKER_TEXT_MAX_LENGTH: {{ .Values.reranker.textMaxLength | quote }}
+  RAG_RERANKER_IMAGE_MAX_LENGTH: {{ .Values.reranker.imageMaxLength | quote }}
+  RAG_RERANKER_DUAL_VIEW: {{ .Values.reranker.dualView | quote }}
+  RAG_RERANKER_RETRIEVAL_RANK_WEIGHT: {{ .Values.reranker.retrievalRankWeight | quote }}
+  RAG_PDF_DPI: {{ .Values.config.pdfDpi | default 200 | quote }}
+  RAG_MEDIA_SEGMENT_SECONDS: {{ .Values.config.mediaSegmentSeconds | default 10 | quote }}
+  RAG_MEDIA_OVERLAP_SECONDS: {{ .Values.config.mediaOverlapSeconds | default 2 | quote }}
+  RAG_MEDIA_FRAMES_PER_SEGMENT: {{ .Values.config.mediaFramesPerSegment | default 8 | quote }}
+  RAG_MEDIA_SAMPLE_RATE: {{ .Values.config.mediaSampleRate | default 16000 | quote }}
+  RAG_MEDIA_MAX_PART_BYTES: {{ .Values.config.mediaMaxPartBytes | default 10485760 | int64 | quote }}
+  RAG_MEDIA_MAX_IMAGE_PIXELS: {{ .Values.config.mediaMaxImagePixels | default 16777216 | int64 | quote }}
+  RAG_MEDIA_MAX_IMAGE_EDGE: {{ .Values.config.mediaMaxImageEdge | default 8192 | quote }}
+  RAG_MEDIA_MAX_AUDIO_SECONDS: {{ .Values.config.mediaMaxAudioSeconds | default 600 | quote }}
+  RAG_MEDIA_MAX_VIDEO_SECONDS: {{ .Values.config.mediaMaxVideoSeconds | default 300 | quote }}
+  RAG_MEDIA_MAX_VIDEO_FPS: {{ .Values.config.mediaMaxVideoFps | default 30 | quote }}
+  RAG_MEDIA_PREPROCESS_TIMEOUT_SECONDS: {{ .Values.config.mediaPreprocessTimeoutSeconds | default 120 | quote }}
+  RAG_MEDIA_PREPROCESS_RETRIES: {{ .Values.config.mediaPreprocessRetries | default 2 | quote }}
+  RAG_MEDIA_ASR_MODEL: {{ .Values.config.mediaAsrModel | default "openai/whisper-small" | quote }}
+  RAG_MEDIA_ASR_REVISION: {{ .Values.config.mediaAsrRevision | default "973afd24965f72e36ca33b3055d56a652f456b4d" | quote }}
+  RAG_MEDIA_VISION_MODEL: {{ .Values.config.mediaVisionModel | default "HuggingFaceTB/SmolVLM-500M-Instruct" | quote }}
+  RAG_MEDIA_VISION_REVISION: {{ .Values.config.mediaVisionRevision | default "a7da5b986cb59b408707209984f360a5f4ad7e47" | quote }}
+  RAG_MEDIA_ENABLE_ASR: {{ .Values.config.mediaEnableAsr | quote }}
+  RAG_MEDIA_ENABLE_VISION: {{ .Values.config.mediaEnableVision | quote }}
+  RAG_OBJECT_STORE_BACKEND: postgres
+  HF_HOME: /tmp/huggingface
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+{{- end }}
+{{- if .Values.mediaPreprocess.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ include "ragbench.fullname" . }}-media-preprocess}
+data:
+  RAG_GRPC_PORT: {{ .Values.mediaPreprocess.port | quote }}
+  RAG_MEDIA_PREPROCESS_MAX_CONCURRENCY: {{ .Values.mediaPreprocess.maxConcurrency | default 1 | quote }}
+  RAG_GRPC_MAX_MESSAGE_BYTES: {{ printf "%d" (int64 .Values.config.grpcMaxMessageBytes) | quote }}
+  # 少了这一行，容器里的 Settings.device 会退回默认 "auto"；serve_media_preprocess.py
+  # 现在能自己解析 auto，但显式传值才能保证 GPU 环境不会静默跑成 CPU 推理。
+  RAG_DEVICE: {{ .Values.config.device | quote }}
+  RAG_PDF_DPI: {{ .Values.config.pdfDpi | default 200 | quote }}
+  RAG_PIPELINE_REVISION: {{ .Values.config.pipelineRevision | default "ragbench-single-round-v1" | quote }}
+  RAG_MODEL_REVISION: {{ .Values.config.modelRevision | default "" | quote }}
+  RAG_MEDIA_SEGMENT_SECONDS: {{ .Values.config.mediaSegmentSeconds | default 10 | quote }}
+  RAG_MEDIA_OVERLAP_SECONDS: {{ .Values.config.mediaOverlapSeconds | default 2 | quote }}
+  RAG_MEDIA_FRAMES_PER_SEGMENT: {{ .Values.config.mediaFramesPerSegment | default 8 | quote }}
+  RAG_MEDIA_SAMPLE_RATE: {{ .Values.config.mediaSampleRate | default 16000 | quote }}
+  RAG_MEDIA_MAX_AUDIO_SECONDS: {{ .Values.config.mediaMaxAudioSeconds | default 600 | quote }}
+  RAG_MEDIA_MAX_VIDEO_SECONDS: {{ .Values.config.mediaMaxVideoSeconds | default 300 | quote }}
+  RAG_MEDIA_MAX_VIDEO_FPS: {{ .Values.config.mediaMaxVideoFps | default 30 | quote }}
+  RAG_MEDIA_ASR_MODEL: {{ .Values.config.mediaAsrModel | default "openai/whisper-small" | quote }}
+  RAG_MEDIA_ASR_REVISION: {{ .Values.config.mediaAsrRevision | default "973afd24965f72e36ca33b3055d56a652f456b4d" | quote }}
+  RAG_MEDIA_VISION_MODEL: {{ .Values.config.mediaVisionModel | default "HuggingFaceTB/SmolVLM-500M-Instruct" | quote }}
+  RAG_MEDIA_VISION_REVISION: {{ .Values.config.mediaVisionRevision | default "a7da5b986cb59b408707209984f360a5f4ad7e47" | quote }}
+  RAG_MEDIA_ENABLE_ASR: {{ .Values.config.mediaEnableAsr | quote }}
+  RAG_MEDIA_ENABLE_VISION: {{ .Values.config.mediaEnableVision | quote }}
+  RAG_MEDIA_PREPROCESS_TIMEOUT_SECONDS: {{ .Values.config.mediaPreprocessTimeoutSeconds | default 120 | quote }}
+  RAG_MEDIA_MAX_PART_BYTES: {{ .Values.config.mediaMaxPartBytes | default 10485760 | int64 | quote }}
+  RAG_MEDIA_MAX_IMAGE_PIXELS: {{ .Values.config.mediaMaxImagePixels | default 16777216 | int64 | quote }}
+  RAG_MEDIA_MAX_IMAGE_EDGE: {{ .Values.config.mediaMaxImageEdge | default 8192 | quote }}
+  # 和 embedding/reranker 的 ConfigMap 保持一致：容器是 readOnlyRootFilesystem，
+  # 默认缓存目录 /home/ragbench/.cache 写不进去（每次加载都会打一条
+  # "problem when trying to write in your cache folder" 警告）。模型是挂载进来的
+  # 本地路径，本来也不该联网取。
+  HF_HOME: /tmp/huggingface
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ include "ragbench.fullname" . }}-retrieval}
+data:
+  RAG_VECTOR_STORE_URI: {{ .Values.config.vectorStoreUri | quote }}
+  RAG_EMBEDDING_MODEL: {{ .Values.config.embeddingModel | default "jinaai/jina-embeddings-v5-omni-nano-retrieval" | quote }}
+  RAG_VECTOR_STORE_SECURE: {{ .Values.config.vectorStoreSecure | quote }}
+  RAG_VECTOR_STORE_DB_NAME: {{ .Values.config.vectorStoreDbName | quote }}
+  RAG_COLLECTION_NAME: {{ .Values.config.collectionName | quote }}
+  RAG_IMAGE_TEXT_RETRIEVAL_ENABLED: {{ .Values.config.imageTextRetrievalEnabled | quote }}
+  RAG_GRPC_PORT: {{ .Values.retrieval.port | quote }}
+  RAG_GRPC_MAX_MESSAGE_BYTES: {{ printf "%d" (int64 .Values.config.grpcMaxMessageBytes) | quote }}
+  RAG_VECTOR_STORE_TIMEOUT_SECONDS: {{ .Values.config.vectorStoreTimeoutSeconds | default 10 | quote }}
+  RAG_MODEL_REVISION: {{ .Values.config.modelRevision | default "" | quote }}
+  RAG_PIPELINE_REVISION: {{ .Values.config.pipelineRevision | default "ragbench-single-round-v1" | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ include "ragbench.fullname" . }}-ingestion}
+data:
+{{- include "ragbench.embeddingTargets" . | trim | nindent 2 }}
+  RAG_RETRIEVAL_GRPC_TARGET: {{ printf "%s-retrieval:%v" (include "ragbench.fullname" .) .Values.retrieval.port | quote }}
+  RAG_EMBEDDING_MODEL: {{ .Values.config.embeddingModel | default "jinaai/jina-embeddings-v5-omni-nano-retrieval" | quote }}
+  RAG_GRPC_MAX_MESSAGE_BYTES: {{ printf "%d" (int64 .Values.config.grpcMaxMessageBytes) | quote }}
+  RAG_MODEL_REVISION: {{ .Values.config.modelRevision | default "" | quote }}
+  RAG_PIPELINE_REVISION: {{ .Values.config.pipelineRevision | default "ragbench-single-round-v1" | quote }}
+  RAG_INGESTION_RPC_BATCH_SIZE: {{ .Values.ingestion.rpcBatchSize | quote }}
+  RAG_MEDIA_PREPROCESS_GRPC_TARGET: {{ if .Values.mediaPreprocess.enabled }}{{ printf "%s-media-preprocess:%v" (include "ragbench.fullname" .) .Values.mediaPreprocess.port | quote }}{{ else }}""{{ end }}
+  RAG_TEXT_CHUNK_SIZE: {{ .Values.config.textChunkSize | default 512 | quote }}
+  RAG_TEXT_CHUNK_OVERLAP: {{ .Values.config.textChunkOverlap | default 128 | quote }}
+  RAG_PDF_DPI: {{ .Values.config.pdfDpi | default 200 | quote }}
+  RAG_MEDIA_SEGMENT_SECONDS: {{ .Values.config.mediaSegmentSeconds | default 10 | quote }}
+  RAG_MEDIA_OVERLAP_SECONDS: {{ .Values.config.mediaOverlapSeconds | default 2 | quote }}
+  RAG_MEDIA_FRAMES_PER_SEGMENT: {{ .Values.config.mediaFramesPerSegment | default 8 | quote }}
+  RAG_MEDIA_SAMPLE_RATE: {{ .Values.config.mediaSampleRate | default 16000 | quote }}
+  RAG_MEDIA_MAX_AUDIO_SECONDS: {{ .Values.config.mediaMaxAudioSeconds | default 600 | quote }}
+  RAG_MEDIA_MAX_VIDEO_SECONDS: {{ .Values.config.mediaMaxVideoSeconds | default 300 | quote }}
+  RAG_MEDIA_MAX_VIDEO_FPS: {{ .Values.config.mediaMaxVideoFps | default 30 | quote }}
+  RAG_MEDIA_PREPROCESS_TIMEOUT_SECONDS: {{ .Values.config.mediaPreprocessTimeoutSeconds | default 120 | quote }}
+  RAG_MEDIA_PREPROCESS_RETRIES: {{ .Values.config.mediaPreprocessRetries | default 2 | quote }}
+  # 单作业总时限。媒体预处理的单次调用会被它和时间取小，PDF 页数多时这里必须先够大。
+  RAG_INGESTION_JOB_TIMEOUT_SECONDS: {{ .Values.config.ingestionJobTimeoutSeconds | default 120 | quote }}
+  RAG_INGESTION_STALE_AFTER_SECONDS: {{ .Values.ingestion.staleAfterSeconds | quote }}
+  RAG_INGESTION_RECOVERY_INTERVAL_SECONDS: {{ .Values.ingestion.recoveryIntervalSeconds | quote }}
+  RAG_INGESTION_JOB_HEARTBEAT_SECONDS: {{ .Values.ingestion.jobHeartbeatSeconds | quote }}
+  RAG_INGESTION_HEARTBEAT_SECONDS: {{ .Values.ingestion.heartbeatSeconds | quote }}
+  RAG_INGESTION_HEARTBEAT_PATH: /tmp/ragbench-ingestion-heartbeat
+  RAG_METADATA_BACKEND: postgres
+  RAG_OBJECT_STORE_BACKEND: postgres

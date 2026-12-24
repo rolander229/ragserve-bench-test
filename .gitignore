@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Data
+data/milvus/
+data/documents/
+data/models/
+data/mmqa/*
+!data/mmqa/README.md
+data/hotpot/
+data/hotpot500/
+results/
+reports/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Environment
+.env
+
+# Cluster backups contain credentials and persistent data
+/backups/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 例外：部署侧构建清单要进仓库（上面的 build/ 只针对 Python 打包产物）
+!deploy/build/
+
+# 本地临时验证脚本与构建日志（不随仓库分发）
+work/

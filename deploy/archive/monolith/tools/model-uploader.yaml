@@ -1,0 +1,25 @@
+# Archived monolith manifest; not the current deployment baseline.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ragbench-model-uploader
+  namespace: ragbench
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: worker-01
+  imagePullSecrets:
+    - name: harbor-credentials
+  containers:
+    - name: uploader
+      image: registry.example.com/ragbench:dev
+      imagePullPolicy: Always
+      command: ["/bin/sh", "-c"]
+      args: ["sleep infinity"]
+      volumeMounts:
+        - name: model
+          mountPath: /models
+  volumes:
+    - name: model
+      persistentVolumeClaim:
+        claimName: ragbench-model

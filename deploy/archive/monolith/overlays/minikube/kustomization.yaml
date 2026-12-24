@@ -1,0 +1,9 @@
+# Archived monolith manifest; not the current deployment baseline.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: ragbench
+    newName: ragbench
+    newTag: dev

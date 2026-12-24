@@ -1,0 +1,39 @@
+# Archived monolith manifest; not the current deployment baseline.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ragbench-config
+data:
+  RAG_MODEL_PATH: /models/jina-embeddings-v5-omni-nano-retrieval
+  RAG_DEVICE: cpu
+  RAG_VECTOR_STORE_URI: /data/milvus/ragbench.db
+  RAG_COLLECTION_NAME: multimodal_docs
+  RAG_DOCUMENT_ROOT: /data/documents
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  MODEL_ID: jinaai/jina-embeddings-v5-omni-nano-retrieval
+  MODEL_REVISION: 1aaf4d00a5959bdd9fc88108cc0cfb8a5863320c
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ragbench-model
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ragbench-local
+  volumeName: ragbench-model
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ragbench-data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ragbench-local
+  volumeName: ragbench-data
+  resources:
+    requests:
+      storage: 10Gi

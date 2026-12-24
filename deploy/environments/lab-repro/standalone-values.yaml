@@ -1,0 +1,47 @@
+# Milvus official Helm dependency (Chart 4.0.31 / Milvus 2.2.13).
+# Replace every image digest with the verified Harbor digest before applying.
+milvus:
+  enabled: true
+  cluster:
+    enabled: false
+  mode: standalone
+  image:
+    repository: registry.example.com/ragbench/milvus
+    tag: v2.2.13
+    digest: ""
+    pullPolicy: IfNotPresent
+  standalone:
+    replicas: 1
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {cpu: "1", memory: 2Gi}
+    persistence:
+      enabled: true
+      persistentVolumeClaim:
+        storageClass: local-path
+        size: 20Gi
+  etcd:
+    image:
+      repository: registry.example.com/ragbench/etcd
+      tag: 3.5.12
+      pullPolicy: IfNotPresent
+    persistence:
+      enabled: true
+      size: 5Gi
+      storageClass: local-path
+  minio:
+    image:
+      repository: registry.example.com/ragbench/minio
+      tag: RELEASE.2024-06-13T22-53-53Z
+      pullPolicy: IfNotPresent
+    persistence:
+      enabled: true
+      size: 20Gi
+      storageClass: local-path
+  pulsar:
+    enabled: false
+  kafka:
+    enabled: false
+
+config:
+  vectorStoreUri: http://rag-repro-ragbench-milvus:19530

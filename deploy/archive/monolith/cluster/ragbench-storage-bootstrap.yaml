@@ -1,0 +1,34 @@
+# Archived static storage bootstrap for the monolith deployment.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ragbench-storage-bootstrap
+  namespace: ragbench
+spec:
+  nodeName: worker-01
+  restartPolicy: Never
+  imagePullSecrets:
+    - name: harbor-credentials
+  containers:
+    - name: bootstrap
+      image: registry.example.com/ragbench:dev
+      imagePullPolicy: Always
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+      command:
+        - /bin/sh
+        - -c
+        - |
+          mkdir -p /host/model /host/data
+          chown -R 10001:10001 /host
+          chmod -R 775 /host
+          ls -ld /host /host/model /host/data
+      volumeMounts:
+        - name: storage
+          mountPath: /host
+  volumes:
+    - name: storage
+      hostPath:
+        path: /var/lib/ragbench
+        type: DirectoryOrCreate

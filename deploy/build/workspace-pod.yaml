@@ -1,0 +1,36 @@
+# 往构建工作区 PVC 里灌/取文件用的临时 Pod。
+#
+# 它只 sleep 3600 秒（1 小时）就自己退出，restartPolicy: Never 所以会变成 Completed，
+# 资源自动释放——早期的 builder Pod 是 `sleep 31536000`（一年）常驻，会一直占着
+# 300m/1Gi，在只剩几百 m CPU 的节点上足以把部署卡成 Pending。
+#
+# 用法（细节见同目录 README）：
+#   kubectl apply -f deploy/build/workspace-pod.yaml
+#   kubectl wait --for=condition=Ready pod/ragbench-build-workspace -n ragbench-gpu --timeout=120s
+#   tar --exclude='._*' --exclude='.git' --exclude='.venv' -czf - . \
+#     | kubectl exec -i -n ragbench-gpu ragbench-build-workspace -- tar -xzf - -C /workspace
+#   kubectl delete pod -n ragbench-gpu ragbench-build-workspace   # 用完就删
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ragbench-build-workspace
+  namespace: ragbench-gpu
+  labels:
+    app.kubernetes.io/component: image-build
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: worker-01
+  imagePullSecrets:
+    - name: harbor-credentials
+  containers:
+    - name: workspace
+      image: registry.example.com/ragbench/busybox:latest
+      command: ["sh", "-c", "sleep 3600"]
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+  volumes:
+    - name: workspace
+      persistentVolumeClaim:
+        claimName: gpu-build-workspace

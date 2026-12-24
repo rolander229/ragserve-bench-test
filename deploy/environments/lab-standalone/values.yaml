@@ -1,0 +1,166 @@
+# New isolated namespace deployment. Image digests are mandatory before install.
+#
+# 下面的取值以集群上的 ragbench-standalone 现状为准（2026-09-28 与
+# `helm -n ragbench-standalone get values ragbench-standalone` 核对过）。
+# 注意别让它漂：本文件原来写的是 cpu-20260827，而线上 gateway/ingestion/retrieval
+# 实际跑的是 cpu-20260828-reranker-qwencompat，照旧文件 upgrade 会把它们悄悄回滚一版。
+image:
+  repository: registry.example.com/ragbench
+  tag: cpu-20260828-reranker-qwencompat
+  digest: sha256:23c2829470853170f8440bc18cef2b4e1d2898b45319dcc68d89a36769be1788
+
+imagePullSecrets:
+  - name: harbor-credentials
+nodeSelector:
+  kubernetes.io/hostname: worker-01
+
+persistence:
+  model:
+    existingClaim: ragbench-standalone-model
+  mediaModel:
+    existingClaim: ragbench-standalone-media-model
+    size: 8Gi
+    storageClass: local-path
+  reranker:
+    existingClaim: ragbench-standalone-reranker-model
+    size: 12Gi
+    storageClass: local-path
+
+gateway:
+  service:
+    nodePort: 30083
+  resources:
+    requests: {cpu: 30m, memory: 256Mi, ephemeral-storage: 128Mi}
+    limits: {cpu: 300m, memory: 512Mi, ephemeral-storage: 256Mi}
+
+embedding:
+  image:
+    repository: registry.example.com/ragbench
+    # This model requires the Transformers 5 runtime in the verified
+    # cpu-20260827 image; the reranker and other services use the newer image.
+    tag: cpu-20260827
+    digest: sha256:6a59b55c2006f8f4f206031d9c68514df26fac42d5202dd1bc7a26eadf916ed0
+  gpu:
+    enabled: false
+    resource: nvidia.com/gpu
+  resources:
+    requests: {cpu: 150m, memory: 1Gi}
+    limits: {cpu: "1", memory: 3Gi}
+
+retrieval:
+  resources:
+    requests: {cpu: 30m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+reranker:
+  enabled: true
+  timeoutSeconds: 60
+  image:
+    repository: registry.example.com/ragbench
+    tag: cpu-20260828-reranker-qwencompat
+    digest: sha256:23c2829470853170f8440bc18cef2b4e1d2898b45319dcc68d89a36769be1788
+  gpu:
+    enabled: false
+    resource: nvidia.com/gpu
+  resources:
+    requests: {cpu: 100m, memory: 2560Mi}
+    limits: {cpu: "2", memory: 12Gi}
+
+ingestion:
+  resources:
+    requests: {cpu: 30m, memory: 256Mi}
+    limits: {cpu: 300m, memory: 512Mi}
+
+# chart 默认是 true；线上并没有部署这个组件（release 停在 2026-09-01，模板是 2026-09-05
+# 才加的），不显式关掉的话 upgrade 会凭空多出一个 media-preprocess Pod 和一份新 PVC。
+# 卷 ragbench-standalone-media-model 已经就绪，真要开就先把 enabled 改回 true 再升级。
+mediaPreprocess:
+  enabled: false
+
+config:
+  device: cpu
+  embeddingModel: jinaai/jina-embeddings-v5-omni-nano-retrieval
+  modelRevision: 1aaf4d00a5959bdd9fc88108cc0cfb8a5863320c
+  pipelineRevision: ragbench-single-round-v1
+  # 线上 Milvus 里现有的向量只在 multimodal_docs（4 条）。chart 默认已经改成
+  # multimodal_docs_v2，不钉住的话升级后检索会去查一个空集合，老文档全部"消失"。
+  collectionName: multimodal_docs
+  # 代码默认是 false，chart 模板默认渲染成 true；本环境没有 media-preprocess 组件，
+  # 保持 false 才不会让 ingestion 在上传音视频时去调一个不存在的 gRPC 目标。
+  mediaEnableAsr: false
+  mediaEnableVision: false
+  mediaAsrModel: /models/whisper-small
+  mediaAsrRevision: 973afd24965f72e36ca33b3055d56a652f456b4d
+  mediaVisionModel: /models/SmolVLM-500M-Instruct
+  mediaVisionRevision: a7da5b986cb59b408707209984f360a5f4ad7e47
+  textChunkSize: 512
+  textChunkOverlap: 128
+  pdfDpi: 200
+  vectorStoreUri: http://ragbench-standalone-milvus:19530
+
+postgres:
+  secret:
+    name: ragbench-standalone-postgres
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+milvus:
+  enabled: true
+  global:
+    imageRegistry: registry.example.com
+  cluster:
+    enabled: false
+  mode: standalone
+  image:
+    all:
+      repository: registry.example.com/ragbench/milvus
+      tag: v2.2.13
+      pullPolicy: IfNotPresent
+      digest: sha256:a3a55e1c1497e33b197ab130f540aa28ec45799cb371180c4198cf60d28a9160
+    tools:
+      repository: registry.example.com/ragbench/milvus-config-tool
+      tag: v0.1.1
+      pullPolicy: IfNotPresent
+      digest: sha256:641f7f44752350c68763feea0993171a18aca2c3b66161b50df6e76649c8d297
+  standalone:
+    replicas: 1
+    resources:
+      requests: {cpu: 150m, memory: 512Mi}
+      limits: {cpu: "1", memory: 2Gi}
+    persistence:
+      enabled: true
+      persistentVolumeClaim:
+        storageClass: local-path
+        size: 20Gi
+  etcd:
+    replicaCount: 1
+    resources:
+      requests: {cpu: 10m, memory: 128Mi}
+      limits: {cpu: 300m, memory: 512Mi}
+    image:
+      repository: ragbench/etcd
+      tag: 3.5.5-r2
+      pullPolicy: IfNotPresent
+      digest: sha256:102aac62827b402b9f66a53fd10299c8bcf352740ece6721418f1ff230a7f225
+    persistence:
+      enabled: true
+      size: 5Gi
+      storageClass: local-path
+  minio:
+    mode: standalone
+    replicas: 1
+    resources:
+      requests: {cpu: 10m, memory: 256Mi}
+      limits: {cpu: 500m, memory: 1Gi}
+    image:
+      repository: registry.example.com/ragbench/minio
+      tag: RELEASE.2023-03-20T20-16-18Z
+      pullPolicy: IfNotPresent
+      digest: sha256:b36662dc531302f93d0ac2f4f05ae36b877e8d0d1e9b52d5c5d8f17e955b6789
+    persistence:
+      enabled: true
+      size: 20Gi
+      storageClass: local-path
+  pulsar:
+    enabled: false

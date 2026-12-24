@@ -1,0 +1,78 @@
+# 集群内构建 GPU embedding 镜像（Dockerfile.gpu 的 embedding target）。
+#
+# 与 CPU 构建同一套机制，差别只在 Dockerfile / target / torch 索引：
+# Dockerfile.gpu 的 gpu-base 阶段 FROM 的是 Harbor 里那个带 CUDA 的基础镜像（按 digest
+# 固定），embedding 与 reranker 两个 target 再各自装 torch cu128 + 对应 transformers 版本。
+#
+# 用 `kubectl create -f`（generateName，每次构建一个新 Job），前置条件见 kaniko-cpu.yaml。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: ragbench-kaniko-gpu-embedding-
+  namespace: ragbench-gpu
+  labels:
+    app.kubernetes.io/component: image-build
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: image-build
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/hostname: worker-01
+      imagePullSecrets:
+        - name: harbor-credentials
+      containers:
+        - name: kaniko
+          image: gcr.io/kaniko-project/executor:v1.23.2-debug
+          args:
+            - --context=dir:///workspace
+            - --dockerfile=/workspace/Dockerfile.gpu
+            - --target=embedding
+            # ↓ 每次构建改这里的 tag
+            - --destination=registry.example.com/ragbench:gpu-20260929-lazy-init
+            - --digest-file=/workspace/embedding.digest
+            - --build-arg=PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+            # 用上交的 PyTorch 轮子镜像，不用 download.pytorch.org：2026-09-29 实测从
+            # 集群拉 cu128 的 torch（1039 MB）在 download-r2.pytorch.org 上只有
+            # ~70-170 KB/s（30 分钟才下 300 MB，7 GiB/min 是个错觉），照这个速度会先撞上
+            # activeDeadlineSeconds=7200 被杀。同一个镜像站拉 CPU 版 torch 实测 21 MB/s。
+            # 它是标准 PEP 503 索引，torch/torchvision/triton/nvidia-* 都在，wheel 的
+            # sha256 与官方一致（2026-09-28 核对过 CPU 版）。换这个值会让 embedding
+            # target 的 torch 那层缓存失效（缓存键含 build-arg），只影响这一层。
+            - --build-arg=TORCH_INDEX_URL=https://mirror.sjtu.edu.cn/pytorch-wheels/cu128
+            # builder 阶段是 FROM python:3.11-slim，要从 Docker Hub 取；集群里
+            # index.docker.io 解析不了，和 kaniko-cpu.yaml 一样挂 daocloud 镜像站。
+            - --registry-mirror=docker.m.daocloud.io
+            # 要换 CUDA 基础镜像时，用 Harbor 里的 digest 覆盖 Dockerfile.gpu 的默认值
+            # - --build-arg=BASE_IMAGE=registry.example.com/ragbench@sha256:<digest>
+            - --skip-unused-stages=true
+            - --cache=true
+            - --cache-repo=registry.example.com/ragbench/cache
+            - --compressed-caching=false
+            - --verbosity=info
+          env:
+            - name: GODEBUG
+              value: http2client=0
+          resources:
+            requests: {cpu: 100m, memory: 1Gi}
+            limits: {cpu: "4", memory: 8Gi}
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: docker-config
+              mountPath: /kaniko/.docker
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: gpu-build-workspace
+        - name: docker-config
+          secret:
+            secretName: harbor-credentials
+            items:
+              - key: .dockerconfigjson
+                path: config.json

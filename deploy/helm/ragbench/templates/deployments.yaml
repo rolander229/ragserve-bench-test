@@ -1,0 +1,275 @@
+{{- $fullname := include "ragbench.fullname" . -}}
+{{- $generation := mergeOverwrite (deepCopy .Values.config) (.Values.gateway.generation | default dict) -}}
+{{- $gatewayImage := .Values.gateway.image | default dict -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-gateway
+  labels: {{- include "ragbench.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  progressDeadlineSeconds: 1800
+  strategy: {type: Recreate, rollingUpdate: null}
+  selector:
+    matchLabels: {app.kubernetes.io/component: gateway, app.kubernetes.io/instance: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/component: gateway, app.kubernetes.io/instance: {{ .Release.Name }}}
+      annotations:
+        checksum/config: {{ toJson (dict "config" .Values.config "gateway" .Values.gateway "reranker" .Values.reranker) | sha256sum }}
+    spec:
+      nodeSelector: {{- toYaml .Values.nodeSelector | nindent 8 }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      imagePullSecrets: {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      containers:
+        - name: gateway
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          image: {{ if $gatewayImage.repository }}{{ include "ragbench.componentImage" (list $gatewayImage .) | quote }}{{ else }}{{ include "ragbench.image" . | quote }}{{ end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "scripts/serve.py", "--workers", "{{ .Values.gateway.workers | default 1 }}"]
+          envFrom: [{configMapRef: {name: {{ $fullname }}-gateway}}]
+          env:
+            - name: RAG_POSTGRES_DSN
+              valueFrom: {secretKeyRef: {name: {{ .Values.postgres.secret.name }}, key: {{ .Values.postgres.secret.dsnKey }}}}
+            {{- if $generation.generationApiKeySecret.name }}
+            - name: RAG_GENERATION_API_KEY
+              valueFrom: {secretKeyRef: {name: {{ $generation.generationApiKeySecret.name }}, key: {{ $generation.generationApiKeySecret.key }}}}
+            {{- end }}
+            {{- include "ragbench.pythonTuningEnv" . | nindent 12 }}
+          ports: [{name: http, containerPort: 8000}]
+          startupProbe: {httpGet: {path: /api/v1/health/live, port: http}, timeoutSeconds: {{ .Values.probes.timeoutSeconds }}, failureThreshold: {{ .Values.probes.startupFailureThreshold }}, periodSeconds: {{ .Values.probes.startupPeriodSeconds }}}
+          readinessProbe: {httpGet: {path: /api/v1/health/ready, port: http}, timeoutSeconds: {{ .Values.probes.timeoutSeconds }}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /api/v1/health/live, port: http}, timeoutSeconds: {{ .Values.probes.timeoutSeconds }}, periodSeconds: 10}
+          resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {sizeLimit: {{ .Values.gateway.tmpSizeLimit }}}}]
+
+{{- if empty .Values.embedding.modalities }}
+{{ include "ragbench.embeddingDeployment" (dict "root" $ "name" "" "component" "embedding" "replicas" (int .Values.embedding.replicas)) }}
+{{- else }}
+{{- range $modality, $replicas := .Values.embedding.modalities }}
+{{- if gt (int $replicas) 0 }}
+---
+{{ include "ragbench.embeddingDeployment" (dict "root" $ "name" (printf "-%s" $modality) "component" (printf "embedding-%s" $modality) "replicas" (int $replicas)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.reranker.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-reranker
+  labels: {{- include "ragbench.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 1800
+  strategy: {type: Recreate, rollingUpdate: null}
+  selector:
+    matchLabels: {app.kubernetes.io/component: reranker, app.kubernetes.io/instance: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/component: reranker, app.kubernetes.io/instance: {{ .Release.Name }}}
+      annotations:
+        checksum/config: {{ toJson (dict "reranker" .Values.reranker "config" .Values.config) | sha256sum }}
+        sidecar.istio.io/inject: "true"
+        sidecar.istio.io/proxyCPU: "10m"
+        sidecar.istio.io/proxyCPULimit: "200m"
+    spec:
+      nodeSelector: {{- toYaml .Values.nodeSelector | nindent 8 }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      imagePullSecrets: {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      containers:
+        - name: reranker
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          image: {{ if .Values.reranker.image.repository }}{{ include "ragbench.componentImage" (list .Values.reranker.image .) | quote }}{{ else }}{{ include "ragbench.image" . | quote }}{{ end }}
+          imagePullPolicy: {{ default .Values.image.pullPolicy .Values.reranker.image.pullPolicy }}
+          command: ["python", "scripts/serve_reranker.py"]
+          envFrom: [{configMapRef: {name: {{ $fullname }}-reranker}}]
+          env:
+            - name: RAG_POSTGRES_DSN
+              valueFrom: {secretKeyRef: {name: {{ .Values.postgres.secret.name }}, key: {{ .Values.postgres.secret.dsnKey }}}}
+            # 共享 GPU（gpu-operator 的 MPS profile，8 个槽位）上 torch 的缓存分配器
+            # 更容易碎片化：设备整体还有十几 GiB 空闲，进程内 cudaMemGetInfo 却只剩
+            # 几百 MiB。expandable_segments 让分配器按需扩段，是 torch OOM 报错里
+            # 点名推荐的开关。
+            - name: PYTORCH_CUDA_ALLOC_CONF
+              value: expandable_segments:True
+            {{- if .Values.reranker.mpsPinnedDeviceMemLimit }}
+            # 解除 MPS 给本 client 的显存上限（服务端默认 = 设备总显存 / replicas，
+            # reranker 的图片候选很容易撞上）。只影响本 Pod 的 client，
+            # 不碰 gpu-operator 的节点级配置，也不影响别的命名空间。
+            # 注意：这个变量在本集群不是"设配额"，任何非空值都等价于"解除上限"，
+            # 详见 deploy/environments/gpu/README.md 坑 7。
+            - name: CUDA_MPS_PINNED_DEVICE_MEM_LIMIT
+              value: {{ .Values.reranker.mpsPinnedDeviceMemLimit | quote }}
+            {{- end }}
+            {{- include "ragbench.pythonTuningEnv" . | nindent 12 }}
+          ports: [{name: grpc, containerPort: {{ .Values.reranker.port }}}]
+          {{- include "ragbench.grpcProbes" (dict "port" .Values.reranker.port "timeout" .Values.probes.timeoutSeconds "tcp" .Values.probes.grpcLivenessTcpSocket) | nindent 10 }}
+          resources:
+            requests:
+              cpu: {{ .Values.reranker.resources.requests.cpu }}
+              memory: {{ .Values.reranker.resources.requests.memory }}
+              {{- if .Values.reranker.gpu.enabled }}
+              {{ .Values.reranker.gpu.resource | quote }}: 1
+              {{- end }}
+            limits:
+              cpu: {{ .Values.reranker.resources.limits.cpu }}
+              memory: {{ .Values.reranker.resources.limits.memory }}
+              {{- if .Values.reranker.gpu.enabled }}
+              {{ .Values.reranker.gpu.resource | quote }}: 1
+              {{- end }}
+          volumeMounts:
+            - {name: model, mountPath: /models, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: model, persistentVolumeClaim: {claimName: {{ default (printf "%s-reranker-model" $fullname) .Values.persistence.reranker.existingClaim }}}}
+        - {name: tmp, emptyDir: {}}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-retrieval
+  labels: {{- include "ragbench.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.retrieval.replicas }}
+  strategy: {type: Recreate, rollingUpdate: null}
+  selector:
+    matchLabels: {app.kubernetes.io/component: retrieval, app.kubernetes.io/instance: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/component: retrieval, app.kubernetes.io/instance: {{ .Release.Name }}}
+      annotations:
+        checksum/config: {{ toJson (dict "config" .Values.config "retrieval" .Values.retrieval) | sha256sum }}
+    spec:
+      nodeSelector: {{- toYaml .Values.nodeSelector | nindent 8 }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      imagePullSecrets: {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      containers:
+        - name: retrieval
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          image: {{ if .Values.retrieval.image }}{{ include "ragbench.componentImage" (list .Values.retrieval.image .) | quote }}{{ else }}{{ include "ragbench.image" . | quote }}{{ end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "scripts/serve_retrieval.py"]
+          envFrom: [{configMapRef: {name: {{ $fullname }}-retrieval}}]
+          {{- if .Values.pythonTuning.enabled }}
+          env:
+            {{- include "ragbench.pythonTuningEnv" . | nindent 12 }}
+          {{- end }}
+          ports: [{name: grpc, containerPort: {{ .Values.retrieval.port }}}]
+          {{- include "ragbench.grpcProbes" (dict "port" .Values.retrieval.port "timeout" .Values.probes.timeoutSeconds "tcp" .Values.probes.grpcLivenessTcpSocket "startupPeriod" .Values.probes.startupPeriodSeconds "startupFailure" .Values.probes.startupFailureThreshold) | nindent 10 }}
+          resources: {{- toYaml .Values.retrieval.resources | nindent 12 }}
+          volumeMounts:
+            {{- if eq .Values.milvus.mode "lite" }}
+            - {name: milvus, mountPath: /data/milvus}
+            {{- end }}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        {{- if eq .Values.milvus.mode "lite" }}
+        - {name: milvus, persistentVolumeClaim: {claimName: {{ $fullname }}-milvus}}
+        {{- end }}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-ingestion
+  labels: {{- include "ragbench.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.ingestion.replicas }}
+  strategy: {type: Recreate, rollingUpdate: null}
+  # 摄取 worker 启动时要探到每个 embedding 副本都在 SERVING，而副本得先在本机 GPU
+  # 上把模型装完；拆分后 5 个副本一起装模型是常态。默认 600s 的进度上限会把这种
+  # "还在等下游" 误判成失败，让 --atomic 的升级回滚掉。
+  progressDeadlineSeconds: 900
+  selector:
+    matchLabels: {app.kubernetes.io/component: ingestion, app.kubernetes.io/instance: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/component: ingestion, app.kubernetes.io/instance: {{ .Release.Name }}}
+      annotations:
+        checksum/config: {{ toJson (dict "config" .Values.config "ingestion" .Values.ingestion) | sha256sum }}
+    spec:
+      nodeSelector: {{- toYaml .Values.nodeSelector | nindent 8 }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 150
+      imagePullSecrets: {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      containers:
+        - name: ingestion
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          image: {{ include "ragbench.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "scripts/serve_ingestion.py"]
+          envFrom: [{configMapRef: {name: {{ $fullname }}-ingestion}}]
+          env:
+            - name: RAG_POSTGRES_DSN
+              valueFrom: {secretKeyRef: {name: {{ .Values.postgres.secret.name }}, key: {{ .Values.postgres.secret.dsnKey }}}}
+            {{- include "ragbench.pythonTuningEnv" . | nindent 12 }}
+          startupProbe: {exec: {command: ["python", "scripts/check_heartbeat.py", "--path", "/tmp/ragbench-ingestion-heartbeat", "--max-age-seconds", {{ .Values.ingestion.heartbeatMaxAgeSeconds | quote }}]}, timeoutSeconds: {{ .Values.probes.timeoutSeconds }}, failureThreshold: {{ .Values.probes.startupFailureThreshold }}, periodSeconds: {{ .Values.probes.startupPeriodSeconds }}}
+          livenessProbe: {exec: {command: ["python", "scripts/check_heartbeat.py", "--path", "/tmp/ragbench-ingestion-heartbeat", "--max-age-seconds", {{ .Values.ingestion.heartbeatMaxAgeSeconds | quote }}]}, timeoutSeconds: {{ .Values.probes.timeoutSeconds }}}
+          resources: {{- toYaml .Values.ingestion.resources | nindent 12 }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+{{- if .Values.mediaPreprocess.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-media-preprocess
+  labels: {{- include "ragbench.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.mediaPreprocess.replicas }}
+  strategy: {type: Recreate, rollingUpdate: null}
+  selector:
+    matchLabels: {app.kubernetes.io/component: media-preprocess, app.kubernetes.io/instance: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/component: media-preprocess, app.kubernetes.io/instance: {{ .Release.Name }}}
+      annotations:
+        checksum/config: {{ toJson (dict "config" .Values.config "mediaPreprocess" .Values.mediaPreprocess) | sha256sum }}
+    spec:
+      nodeSelector: {{- toYaml .Values.nodeSelector | nindent 8 }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      imagePullSecrets: {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      containers:
+        - name: media-preprocess
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          image: {{ if .Values.mediaPreprocess.image.repository }}{{ include "ragbench.componentImage" (list .Values.mediaPreprocess.image .) | quote }}{{ else if .Values.embedding.image.repository }}{{ include "ragbench.componentImage" (list .Values.embedding.image .) | quote }}{{ else }}{{ include "ragbench.image" . | quote }}{{ end }}
+          imagePullPolicy: {{ default .Values.image.pullPolicy (default .Values.embedding.image.pullPolicy .Values.mediaPreprocess.image.pullPolicy) }}
+          command: ["python", "scripts/serve_media_preprocess.py"]
+          envFrom: [{configMapRef: {name: {{ $fullname }}-media-preprocess}}]
+          {{- if .Values.mediaPreprocess.mpsPinnedDeviceMemLimit }}
+          env:
+            # 同 embedding：MediaPreprocess 实测占 3.7 GiB，也超过 replicas=8 隐含的
+            # 3 GiB/槽。语义见 README 坑 7。
+            - name: CUDA_MPS_PINNED_DEVICE_MEM_LIMIT
+              value: {{ .Values.mediaPreprocess.mpsPinnedDeviceMemLimit | quote }}
+            {{- include "ragbench.pythonTuningEnv" . | nindent 12 }}
+          {{- else }}
+          env:
+            {{- include "ragbench.pythonTuningEnv" . | nindent 12 }}
+          {{- end }}
+          ports: [{name: grpc, containerPort: {{ .Values.mediaPreprocess.port }}}]
+          # SmolVLM 冷启动要加载权重并初始化 CUDA，比 liveness 的 3 次探针窗口长，
+          # 没有 startup 探针时容器会在加载途中被 liveness 杀掉重启。模板照 embedding 的写法。
+          {{- include "ragbench.grpcProbes" (dict "port" .Values.mediaPreprocess.port "timeout" .Values.probes.timeoutSeconds "tcp" .Values.probes.grpcLivenessTcpSocket) | nindent 10 }}
+          resources:
+            requests:
+{{ toYaml .Values.mediaPreprocess.resources.requests | indent 14 }}
+              {{- if .Values.mediaPreprocess.gpu.enabled }}
+              {{ .Values.mediaPreprocess.gpu.resource | quote }}: 1
+              {{- end }}
+            limits:
+{{ toYaml .Values.mediaPreprocess.resources.limits | indent 14 }}
+              {{- if .Values.mediaPreprocess.gpu.enabled }}
+              {{ .Values.mediaPreprocess.gpu.resource | quote }}: 1
+              {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: model, mountPath: /models, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: model, persistentVolumeClaim: {claimName: {{ default (printf "%s-media-model" $fullname) .Values.persistence.mediaModel.existingClaim }}}}
+{{- end }}

@@ -1,0 +1,9 @@
+# Gateway source-only update. Runtime dependencies remain those of the pinned CPU baseline.
+# Build with a minimal context containing src/, config/, scripts/ and this Dockerfile.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER root
+COPY src /usr/local/lib/python3.11/site-packages/src/
+COPY config /usr/local/lib/python3.11/site-packages/config/
+COPY scripts /app/scripts/
+USER ragbench

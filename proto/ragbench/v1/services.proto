@@ -1,0 +1,267 @@
+syntax = "proto3";
+
+package ragbench.v1;
+
+message ExecutionContext {
+  string request_id = 1;
+  string trace_id = 2;
+  string run_id = 3;
+  int64 deadline_unix_ms = 4;
+  string pipeline_revision = 5;
+  string model_revision = 6;
+  string project_id = 7;
+  string dataset_id = 8;
+}
+
+message ErrorDetail {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+  string service = 2;
+}
+
+service HealthService {
+  rpc Check(HealthRequest) returns (HealthResponse);
+}
+
+message Vector {
+  repeated float values = 1;
+}
+
+message EmbedRequest {
+  ExecutionContext context = 1;
+  // Deprecated compatibility fields. New clients should use parts or
+  // part_groups so all four modalities share one contract.
+  repeated string inputs = 2;
+  string role = 3;
+  // Deprecated: use typed ContentPart values in parts/part_groups.
+  repeated EmbedInput typed_inputs = 4;
+  repeated ContentPart parts = 5;
+  repeated EmbedPartGroup part_groups = 6;
+}
+
+message MediaReference {
+  string data_url = 1;
+  string object_key = 2;
+  string mime_type = 3;
+  string filename = 4;
+  double start_seconds = 5;
+  double end_seconds = 6;
+  string sha256 = 7;
+  uint64 byte_size = 8;
+}
+
+message ContentPart {
+  string kind = 1;
+  string text = 2;
+  bytes media_bytes = 3;
+  MediaReference media_ref = 4;
+}
+
+message EmbedInput {
+  oneof value {
+    string text = 1;
+    bytes image_bytes = 2;
+    bytes audio_bytes = 3;
+    bytes video_bytes = 4;
+  }
+}
+
+message EmbedPartGroup {
+  repeated ContentPart parts = 1;
+}
+
+message EmbedResponse {
+  repeated Vector embeddings = 1;
+  string model = 2;
+  uint32 dimension = 3;
+  // The loaded checkpoint revision is distinct from the requested context.
+  string model_revision = 4;
+  string pipeline_revision = 5;
+  uint64 elapsed_ms = 6;
+  // Time spent waiting for an embedding batch, excluding model execution.
+  uint64 queue_wait_ms = 7;
+}
+
+service EmbeddingService {
+  rpc Embed(EmbedRequest) returns (EmbedResponse);
+}
+
+message RetrieveRequest {
+  ExecutionContext context = 1;
+  Vector query_embedding = 2;
+  uint32 top_k = 3;
+  string modality_filter = 4;
+}
+
+message Candidate {
+  int64 id = 1;
+  float score = 2;
+  string source = 3;
+  string modality = 4;
+  string metadata_json = 5;
+  // Score produced by vector retrieval; ``score`` remains the effective rank.
+  float retrieval_score = 6;
+}
+
+message RetrieveResponse {
+  repeated Candidate candidates = 1;
+  string model = 2;
+  string model_revision = 3;
+  uint64 elapsed_ms = 4;
+  string backend_timings_json = 5;
+}
+
+message VectorRecord {
+  Vector vector = 1;
+  string source = 2;
+  string modality = 3;
+  string metadata_json = 4;
+}
+
+message UpsertRequest {
+  ExecutionContext context = 1;
+  repeated VectorRecord records = 2;
+}
+
+message UpsertResponse {
+  uint32 inserted = 1;
+  uint64 elapsed_ms = 2;
+  string backend_timings_json = 3;
+}
+
+message DeleteDocumentRequest {
+  ExecutionContext context = 1;
+  string document_id = 2;
+}
+
+message DeleteDocumentResponse {
+  uint32 deleted = 1;
+  uint64 elapsed_ms = 2;
+}
+
+message CollectionStatsRequest {
+  ExecutionContext context = 1;
+}
+
+message CollectionStatsResponse {
+  string stats_json = 1;
+  uint64 elapsed_ms = 2;
+}
+
+service RetrievalService {
+  rpc Retrieve(RetrieveRequest) returns (RetrieveResponse);
+  rpc Upsert(UpsertRequest) returns (UpsertResponse);
+  rpc DeleteDocument(DeleteDocumentRequest) returns (DeleteDocumentResponse);
+  rpc CollectionStats(CollectionStatsRequest) returns (CollectionStatsResponse);
+}
+
+message RerankQuery {
+  oneof value {
+    string text = 1;
+    bytes image_bytes = 2;
+    bytes audio_bytes = 3;
+    bytes video_bytes = 4;
+  }
+}
+
+message RerankCandidate {
+  int64 id = 1;
+  string source = 2;
+  string modality = 3;
+  string metadata_json = 4;
+  float retrieval_score = 5;
+}
+
+message RerankRequest {
+  ExecutionContext context = 1;
+  RerankQuery query = 2;
+  repeated RerankCandidate candidates = 3;
+  uint32 top_k = 4;
+}
+
+message RerankedCandidate {
+  int64 id = 1;
+  string source = 2;
+  string modality = 3;
+  string metadata_json = 4;
+  float retrieval_score = 5;
+  float rerank_score = 6;
+  uint32 original_rank = 7;
+}
+
+message RerankResponse {
+  repeated RerankedCandidate candidates = 1;
+  string model = 2;
+  string model_revision = 3;
+  uint64 elapsed_ms = 4;
+}
+
+service RerankerService {
+  rpc Rerank(RerankRequest) returns (RerankResponse);
+}
+
+message GenerateRequest {
+  ExecutionContext context = 1;
+  string query = 2;
+  string assembled_context = 3;
+  bool stream = 4;
+  repeated ContentPart parts = 5;
+}
+
+message GenerateResponse {
+  string answer = 1;
+  string model = 2;
+  string usage_json = 3;
+  uint64 elapsed_ms = 4;
+}
+
+message GenerateChunk {
+  string text = 1;
+  bool done = 2;
+  ErrorDetail error = 3;
+  uint64 elapsed_ms = 4;
+}
+
+service GenerationService {
+  rpc Generate(GenerateRequest) returns (GenerateResponse);
+  rpc GenerateStream(GenerateRequest) returns (stream GenerateChunk);
+}
+
+message MediaPreprocessRequest {
+  ExecutionContext context = 1;
+  string object_key = 2;
+  string mime_type = 3;
+  bytes media_bytes = 4;
+  string document_id = 5;
+  string pipeline_revision = 6;
+}
+
+message PreprocessedChunk {
+  string modality = 1;
+  bytes content_bytes = 2;
+  string derived_text = 3;
+  double start_seconds = 4;
+  double end_seconds = 5;
+  string segment_id = 6;
+  bytes representative_frame = 7;
+  string metadata_json = 8;
+  repeated bytes frames = 9;
+}
+
+message MediaPreprocessResponse {
+  repeated PreprocessedChunk chunks = 1;
+  string pipeline_revision = 2;
+  string model_revision = 3;
+  uint64 elapsed_ms = 4;
+}
+
+service MediaPreprocessService {
+  rpc Preprocess(MediaPreprocessRequest) returns (MediaPreprocessResponse);
+}

@@ -1,0 +1,82 @@
+# Archived monolith manifest; not the current deployment baseline.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ragbench
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ragbench
+  template:
+    metadata:
+      labels:
+        app: ragbench
+    spec:
+      securityContext:
+        fsGroup: 10001
+      imagePullSecrets:
+        - name: harbor-credentials
+      containers:
+        - name: ragbench
+          image: registry.example.com/ragbench:dev
+          imagePullPolicy: Always
+          envFrom:
+            - configMapRef:
+                name: ragbench-config
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: "1"
+              memory: 3Gi
+            limits:
+              cpu: "2"
+              memory: 6Gi
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: model
+              mountPath: /models
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: ragbench-model
+        - name: data
+          persistentVolumeClaim:
+            claimName: ragbench-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ragbench
+spec:
+  type: ClusterIP
+  selector:
+    app: ragbench
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

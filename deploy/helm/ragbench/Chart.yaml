@@ -1,0 +1,11 @@
+apiVersion: v2
+name: ragbench
+description: OnlineRAGServe core application chart
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+dependencies:
+  - name: milvus
+    version: 4.0.31
+    repository: https://milvus-io.github.io/milvus-helm/
+    condition: milvus.enabled

@@ -1,0 +1,1750 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RAGBench 控制台</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --border: #e2e5ea;
+    --text: #1f2430;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --ok: #0f9d58;
+    --warn: #d97706;
+    --err: #dc2626;
+    --run: #2563eb;
+  }
+  * { box-sizing: border-box; }
+  /* .row/.kpis set display:flex, which would otherwise beat the UA [hidden] rule. */
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 12px 20px; background: #fff; border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .brand { font-size: 16px; font-weight: 600; }
+  .brand span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 8px; }
+  .header-right { display: flex; align-items: center; gap: 8px; }
+  a, button { font: inherit; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button {
+    border: 1px solid var(--border); background: #fff; color: var(--text);
+    padding: 6px 12px; border-radius: 6px; cursor: pointer;
+  }
+  button:hover { border-color: #c7ccd4; background: #fafbfc; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: #1d4ed8; }
+  button.danger { color: var(--err); border-color: #f3c6c6; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  nav.tabs {
+    display: flex; gap: 4px; padding: 10px 20px 0; background: #fff;
+    border-bottom: 1px solid var(--border); position: sticky; top: 53px; z-index: 9;
+  }
+  nav.tabs button {
+    border: none; border-bottom: 2px solid transparent; border-radius: 0;
+    background: transparent; padding: 8px 14px; color: var(--muted);
+  }
+  nav.tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  main { padding: 18px 20px 60px; max-width: 1400px; margin: 0 auto; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; margin-bottom: 16px;
+  }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; }
+  .panel h2 .hint { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  input, select, textarea {
+    font: inherit; padding: 7px 9px; border: 1px solid var(--border);
+    border-radius: 6px; background: #fff; color: var(--text);
+  }
+  input:focus, select:focus, textarea:focus { outline: 2px solid #bfd3fb; border-color: var(--accent); }
+  textarea { width: 100%; min-height: 70px; resize: vertical; }
+  .grow { flex: 1 1 320px; }
+  .w-small { width: 90px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; background: #fafbfc; position: sticky; top: 0; }
+  tbody tr:hover { background: #fafbfc; }
+  td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    font-size: 12px; line-height: 1.6; background: #eef1f5; color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge.ok { background: #e6f4ea; color: var(--ok); }
+  .badge.err { background: #fdeaea; color: var(--err); }
+  .badge.warn { background: #fdf3e2; color: var(--warn); }
+  .badge.run { background: #e7effd; color: var(--run); }
+  .badge.run::before { content: "◌ "; animation: spin 1.2s linear infinite; display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.ok { background: var(--ok); }
+  .dot.err { background: var(--err); }
+  .snippet { max-width: 620px; white-space: pre-wrap; word-break: break-word; }
+  .snippet.collapsed { max-height: 3.2em; overflow: hidden; }
+  .muted { color: var(--muted); }
+  .empty { padding: 18px; text-align: center; color: var(--muted); }
+  .error-box {
+    background: #fdeaea; border: 1px solid #f3c6c6; color: #8a1f1f;
+    padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; white-space: pre-wrap;
+  }
+  .kpis { display: flex; flex-wrap: wrap; gap: 18px; }
+  .kpi { min-width: 120px; }
+  .kpi .label { font-size: 12px; color: var(--muted); }
+  .kpi .value { font-size: 18px; font-weight: 600; }
+  .hopflow { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+  .hopstep { display: flex; align-items: baseline; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+  .hopstep .hopq { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-word; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    background: #eef1f5; border: 1px solid transparent; color: var(--muted);
+  }
+  .chip:hover { border-color: #c7ccd4; background: #fafbfc; color: var(--text); }
+  .answer {
+    white-space: pre-wrap; word-break: break-word; line-height: 1.7;
+    background: #fafbfc; border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px 14px; min-height: 48px;
+  }
+  .answer.streaming::after {
+    content: "▍"; color: var(--accent); margin-left: 2px;
+    animation: blink 1s step-start infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  .answer pre { background: #f2f4f7; padding: 10px; border-radius: 6px; overflow: auto; }
+  .answer code { background: #f2f4f7; padding: 1px 4px; border-radius: 4px; }
+  .answer strong { font-weight: 600; }
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 50;
+  }
+  .toast div {
+    background: #1f2430; color: #fff; padding: 10px 14px; border-radius: 8px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.18); max-width: 420px; white-space: pre-wrap;
+  }
+  .toast div.err { background: #a4232a; }
+  .toast div.ok { background: #14713f; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .tabs-hidden { display: none; }
+  @media (max-width: 640px) {
+    header { position: static; flex-wrap: wrap; padding: 12px; }
+    .brand { flex-basis: 100%; }
+    .header-right { flex-wrap: wrap; }
+    nav.tabs { top: 0; padding: 6px 8px 0; }
+    nav.tabs button { padding: 8px 10px; }
+    main { padding: 12px 10px 40px; }
+    .panel { padding: 12px; }
+    .grow { min-width: 0; }
+    input[type="file"] { max-width: 100%; }
+    .field { max-width: 100%; }
+    .toast { right: 10px; left: 10px; }
+    .toast div { max-width: 100%; }
+  }
+  #apiLog pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:420px; overflow:auto; padding:12px; background:#111827; color:#e5e7eb; border-radius:8px; }
+  #apiLog details { margin:12px 0; }
+  #apiLog summary { cursor:pointer; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">RAGBench 控制台<span>RAG 问答 / 检索 / 文档 / 任务</span></div>
+  <div class="header-right">
+    <span id="modeBadge" class="badge">连接中…</span>
+    <button id="refreshAll">刷新</button>
+    <a href="/docs" target="_blank" rel="noreferrer">Swagger</a>
+    <a href="/redoc" target="_blank" rel="noreferrer">ReDoc</a>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button data-tab="rag" class="active">问答</button>
+  <button data-tab="query">检索</button>
+  <button data-tab="documents">文档</button>
+  <button data-tab="jobs">任务</button>
+  <button data-tab="services">服务</button>
+</nav>
+
+<main>
+  <section id="tab-rag">
+    <div class="panel">
+      <h2>RAG 问答<span class="hint">POST /api/v1/queries</span></h2>
+      <div id="ragError"></div>
+      <textarea id="ragQuery" placeholder="直接提问，例如：这篇论文的迭代预算和沙箱超时分别是多少？"></textarea>
+      <div id="ragHistory" class="chips"></div>
+      <div class="row" style="margin-top:12px">
+        <div class="field">
+          <label for="ragTopK">引用条数 top_k</label>
+          <input id="ragTopK" class="w-small" type="number" min="1" max="100" value="5" />
+        </div>
+        <div class="field">
+          <label for="ragCandidateK">候选数 candidate_k（可选，≥ top_k）</label>
+          <input id="ragCandidateK" class="w-small" type="number" min="1" max="100" placeholder="服务默认" />
+        </div>
+        <div class="field">
+          <label for="ragModality">类型过滤</label>
+          <select id="ragModality">
+            <option value="">全部</option>
+            <option value="text_chunk">文本块</option>
+            <option value="image">图片</option>
+            <option value="pdf_page">PDF 页</option>
+            <option value="audio_segment">音频段</option>
+            <option value="video_segment">视频段</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ragMaxRounds">检索跳数 max_rounds</label>
+          <input id="ragMaxRounds" class="w-small" type="number" min="1" max="10" value="1" />
+        </div>
+        <div class="field">
+          <label for="ragStopPolicy">停止策略 stop_policy</label>
+          <select id="ragStopPolicy">
+            <option value="l1">l1 · 预算 / 零新增</option>
+            <option value="l2">l2 · + 分数阈值</option>
+            <option value="l3">l3 · + 阈值及 LLM 裁判</option>
+            <option value="l1l3">l1l3 · + LLM 裁判（无阈值）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ragStream">输出方式</label>
+          <label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px;padding:7px 0">
+            <input type="checkbox" id="ragStream" checked /> 流式（SSE，逐字返回）
+          </label>
+          <span id="ragStreamHint" class="muted" style="font-size:11px"></span>
+        </div>
+        <button id="ragSubmit" class="primary">提问</button>
+        <button id="ragStop" hidden>停止</button>
+      </div>
+      <details style="margin-top:12px">
+        <summary>请求预算</summary>
+        <div class="row" style="margin-top:10px">
+          <div class="field"><label for="ragTimeout">总超时 timeout_ms</label><input id="ragTimeout" type="number" min="1" max="120000" placeholder="服务默认" /></div>
+          <div class="field"><label for="ragContextMaxChars">上下文字符预算</label><input id="ragContextMaxChars" type="number" min="0" max="1000000" placeholder="服务默认" /></div>
+        </div>
+      </details>
+    </div>
+
+<div class="panel"><details><summary>生成参数与停止阈值</summary><p class="muted">留空沿用服务默认。L2/L3 多跳必须配置至少一个阈值，阈值基于重排原始分数，需要启用重排并按模型校准；L3 还需要生成后端。L1L3 仅使用预算和 LLM 裁判。单跳不执行这些停止判断；多跳使用非流式。生成参数同时作用于 planner、裁判与最终回答；后端地址和密钥由服务端管理。</p><div class="row"><div class="field"><label for="ragModel">model</label><input id="ragModel" type="text" step="any" placeholder="服务默认" /></div><div class="field"><label for="ragMaxTokens">max_tokens</label><input id="ragMaxTokens" type="number" step="1" min="1" max="131072" placeholder="服务默认" /></div><div class="field"><label for="ragTemperature">temperature</label><input id="ragTemperature" type="number" step="any" min="0" max="2" placeholder="服务默认" /></div><div class="field"><label for="ragTopP">top_p</label><input id="ragTopP" type="number" step="any" min="0.000001" max="1" placeholder="服务默认" /></div><div class="field"><label for="ragFrequencyPenalty">frequency_penalty</label><input id="ragFrequencyPenalty" type="number" step="any" min="-2" max="2" placeholder="服务默认" /></div><div class="field"><label for="ragPresencePenalty">presence_penalty</label><input id="ragPresencePenalty" type="number" step="any" min="-2" max="2" placeholder="服务默认" /></div><div class="field"><label for="ragSeed">seed</label><input id="ragSeed" type="number" step="1" placeholder="服务默认" /></div><div class="field"><label for="ragSaturation">saturation_threshold</label><input id="ragSaturation" type="number" step="any" placeholder="服务默认" /></div><div class="field"><label for="ragDrift">drift_threshold</label><input id="ragDrift" type="number" step="any" placeholder="服务默认" /></div></div><button type="button" id="ragPreviewButton">预览请求</button><pre class="mono snippet" id="ragPreview"></pre><p class="muted">预览为浏览器到网关的请求；不包含浏览器自动添加的请求头或网关到模型的密钥。</p></details></div>
+    <div class="panel" id="ragAnswerPanel" hidden>
+      <h2>回答<span class="hint" id="ragModelHint"></span></h2>
+      <div id="ragAnswer" class="answer"></div>
+      <div class="kpis" id="ragKpis" style="margin-top:12px"></div>
+      <div id="ragActions" class="row" style="margin-top:12px" hidden>
+        <button id="ragCopyAnswer">复制回答</button>
+        <button id="ragCopyCurl">复制回放 curl</button>
+        <button id="ragExportTrace">导出 JSON</button>
+      </div>
+    </div>
+
+    <div class="panel" id="ragHopPanel" hidden>
+      <h2>多跳轨迹<span class="hint">hop_trace（max_rounds &gt; 1 时出现）</span><span class="hint" id="ragHopSummary"></span></h2>
+      <div class="hopflow" id="ragHopFlow"></div>
+      <div id="ragHops"></div>
+    </div>
+
+    <div class="panel" id="ragCitationsPanel" hidden>
+      <h2>引用来源<span class="hint" id="ragCitationsHint"></span></h2>
+      <div id="ragCitations"></div>
+    </div>
+
+    <div class="panel" id="ragCandidatesPanel" hidden>
+      <details>
+        <summary>展开候选池 candidates（<span id="ragCandidateCount">0</span> 条，可能包含最终引用）</summary>
+        <div id="ragCandidates" style="margin-top:10px"></div>
+      </details>
+    </div>
+  </section>
+
+  <section id="tab-query">
+    <div class="panel">
+      <h2>文本检索<span class="hint">兼容检索接口 · 不生成答案</span></h2>
+      <div id="queryError"></div>
+      <textarea id="queryText" placeholder="输入要检索的问题，例如：迭代预算 10 轮 沙箱超时"></textarea>
+      <div class="row" style="margin-top:12px">
+        <div class="field">
+          <label for="queryTopK">返回条数 top_k</label>
+          <input id="queryTopK" class="w-small" type="number" min="1" max="100" value="5" />
+        </div>
+        <div class="field">
+          <label for="queryCandidateK">候选数 candidate_k（可选，≥ top_k）</label>
+          <input id="queryCandidateK" class="w-small" type="number" min="1" max="100" placeholder="服务默认" />
+        </div>
+        <div class="field">
+          <label for="queryModality">类型过滤</label>
+          <select id="queryModality">
+            <option value="">全部</option>
+            <option value="text_chunk">文本块</option>
+            <option value="image">图片</option>
+            <option value="pdf_page">PDF 页</option>
+            <option value="audio_segment">音频段</option>
+            <option value="video_segment">视频段</option>
+          </select>
+        </div>
+        <div class="field"><label for="queryTimeout">总超时（毫秒）</label><input id="queryTimeout" class="w-small" type="number" min="1" max="120000" placeholder="服务默认" /></div>
+        <button id="querySubmit" class="primary">检索</button>
+      </div>
+    </div>
+
+<div class="panel"><details><summary>生成参数与停止阈值（多模态问答）</summary><p class="muted">留空沿用服务默认。L2/L3 多跳必须配置至少一个阈值，阈值基于重排原始分数，需要启用重排并按模型校准；L3 还需要生成后端。L1L3 仅使用预算和 LLM 裁判。单跳不执行这些停止判断；多跳使用非流式。生成参数同时作用于 planner、裁判与最终回答；后端地址和密钥由服务端管理。</p><div class="row"><div class="field"><label for="multiQueryModel">model</label><input id="multiQueryModel" type="text" step="any" placeholder="服务默认" /></div><div class="field"><label for="multiQueryMaxTokens">max_tokens</label><input id="multiQueryMaxTokens" type="number" step="1" min="1" max="131072" placeholder="服务默认" /></div><div class="field"><label for="multiQueryTemperature">temperature</label><input id="multiQueryTemperature" type="number" step="any" min="0" max="2" placeholder="服务默认" /></div><div class="field"><label for="multiQueryTopP">top_p</label><input id="multiQueryTopP" type="number" step="any" min="0.000001" max="1" placeholder="服务默认" /></div><div class="field"><label for="multiQueryFrequencyPenalty">frequency_penalty</label><input id="multiQueryFrequencyPenalty" type="number" step="any" min="-2" max="2" placeholder="服务默认" /></div><div class="field"><label for="multiQueryPresencePenalty">presence_penalty</label><input id="multiQueryPresencePenalty" type="number" step="any" min="-2" max="2" placeholder="服务默认" /></div><div class="field"><label for="multiQuerySeed">seed</label><input id="multiQuerySeed" type="number" step="1" placeholder="服务默认" /></div><div class="field"><label for="multiQuerySaturation">saturation_threshold</label><input id="multiQuerySaturation" type="number" step="any" placeholder="服务默认" /></div><div class="field"><label for="multiQueryDrift">drift_threshold</label><input id="multiQueryDrift" type="number" step="any" placeholder="服务默认" /></div></div><button type="button" id="multiQueryPreviewButton">预览请求</button><pre class="mono snippet" id="multiQueryPreview"></pre><p class="muted">预览为浏览器到网关的请求；不包含浏览器自动添加的请求头或网关到模型的密钥。</p></details></div>
+<div class="panel"><button type="button" id="queryPreviewButton">预览文本检索请求</button><pre class="mono snippet" id="queryPreview"></pre></div>
+    <div class="panel" id="querySummaryPanel" hidden>
+      <h2>本次检索</h2>
+      <div class="kpis" id="queryKpis"></div>
+    </div>
+
+    <div class="panel">
+      <h2 id="queryResultsLabel">检索结果</h2>
+      <p class="muted">按服务返回顺序展示。召回、重排和 RRF 分数口径不同，不代表概率；展开详情可查看后端返回的排序诊断。</p>
+      <div id="queryResults"></div>
+    </div>
+
+    <div class="panel">
+      <h2>以图检索<span class="hint">兼容检索接口 · 不生成答案</span></h2>
+      <div id="imageQueryError"></div>
+      <div class="row">
+        <div class="field grow">
+          <label for="imageQueryFile">选择图片（jpg / png / webp，结果写入上方「结果」表格）</label>
+          <input id="imageQueryFile" type="file" accept="image/*" />
+        </div>
+        <div class="field">
+          <label for="imageQueryTopK">返回条数 top_k</label>
+          <input id="imageQueryTopK" class="w-small" type="number" min="1" max="100" value="5" />
+        </div>
+        <div class="field"><label for="imageQueryCandidateK">候选数 candidate_k</label><input id="imageQueryCandidateK" class="w-small" type="number" min="1" max="100" placeholder="服务默认" /></div>
+        <div class="field">
+          <label for="imageQueryModality">结果类型过滤</label>
+          <select id="imageQueryModality">
+            <option value="">全部</option><option value="image">图片</option><option value="pdf_page">PDF 页</option>
+            <option value="text_chunk">文本块</option><option value="audio_segment">音频段</option><option value="video_segment">视频段</option>
+          </select>
+        </div>
+        <div class="field"><label for="imageQueryTimeout">总超时（毫秒）</label><input id="imageQueryTimeout" class="w-small" type="number" min="1" max="120000" placeholder="服务默认" /></div>
+        <button id="imageQuerySubmit" class="primary">以图检索</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>多模态查询与问答<span class="hint">POST /api/v1/queries（parts）· 包含生成</span></h2>
+      <div id="multiQueryError"></div>
+      <p class="muted" style="margin:0 0 12px;font-size:12px">
+        文本 / 图片 / 音频 / 视频可组合输入。非视频部分先组成融合项；多部件还会分别编码检索后融合排名。
+        视频使用与所选时间区间相交的第一个片段的帧序列，不读取整段视频的全部内容。
+        查询输入类型不限制结果类型；只找图片时请选择「图片」过滤。
+        最终引用显示在上方结果表，候选池与多跳轨迹单独展示在下方。此入口使用非流式问答。
+      </p>
+      <div class="field">
+        <label for="multiQueryText">文本（可选）</label>
+        <textarea id="multiQueryText" placeholder="例如：迭代预算 10 轮"></textarea>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <div class="field grow">
+          <label for="multiQueryImage">图片（可选，jpg / png / webp）</label>
+          <input id="multiQueryImage" type="file" accept="image/*" />
+        </div>
+        <div class="field grow">
+          <label for="multiQueryAudio">音频（可选，wav / mp3 / m4a）</label>
+          <input id="multiQueryAudio" type="file" accept="audio/*" />
+        </div>
+        <div class="field grow">
+          <label for="multiQueryVideo">视频（可选，mp4 / mov，服务端取片段帧序列）</label>
+          <input id="multiQueryVideo" type="file" accept="video/*" />
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <div class="field">
+          <label for="multiQueryTopK">返回条数 top_k</label>
+          <input id="multiQueryTopK" class="w-small" type="number" min="1" max="100" value="5" />
+        </div>
+        <div class="field">
+          <label for="multiQueryCandidateK">候选数 candidate_k（可选）</label>
+          <input id="multiQueryCandidateK" class="w-small" type="number" min="1" max="100" placeholder="服务默认" />
+        </div>
+        <div class="field">
+          <label for="multiQueryModality">类型过滤</label>
+          <select id="multiQueryModality">
+            <option value="">全部</option>
+            <option value="text_chunk">文本块</option>
+            <option value="image">图片</option>
+            <option value="pdf_page">PDF 页</option>
+            <option value="audio_segment">音频段</option>
+            <option value="video_segment">视频段</option>
+          </select>
+        </div>
+        <div class="field"><label for="multiQueryMaxRounds">最多检索跳数</label><input id="multiQueryMaxRounds" class="w-small" type="number" min="1" max="10" value="1" /></div>
+        <div class="field">
+          <label for="multiQueryStopPolicy">停止策略</label>
+          <select id="multiQueryStopPolicy">
+            <option value="l1">l1 · 预算 / 零新增</option><option value="l2">l2 · + 分数阈值</option>
+            <option value="l3">l3 · + 阈值及 LLM 裁判</option><option value="l1l3">l1l3 · + LLM 裁判（无阈值）</option>
+          </select>
+        </div>
+        <button id="multiQuerySubmit" class="primary">查询并生成答案</button>
+      </div>
+      <details style="margin-top:12px">
+        <summary>请求预算与视频时间范围</summary>
+        <div class="row" style="margin-top:10px">
+          <div class="field"><label for="multiQueryTimeout">总超时 timeout_ms</label><input id="multiQueryTimeout" type="number" min="1" max="120000" placeholder="服务默认" /></div>
+          <div class="field"><label for="multiQueryContextMaxChars">上下文字符预算</label><input id="multiQueryContextMaxChars" type="number" min="0" max="1000000" placeholder="服务默认" /></div>
+          <div class="field"><label for="multiQueryVideoStart">视频开始时间（秒）</label><input id="multiQueryVideoStart" type="number" min="0" step="any" placeholder="0" /></div>
+          <div class="field"><label for="multiQueryVideoEnd">视频结束时间（秒，可选）</label><input id="multiQueryVideoEnd" type="number" min="0" step="any" placeholder="不限" /></div>
+        </div>
+      </details>
+      <div id="multiQueryAnswerPanel" hidden style="margin-top:14px">
+        <h3>生成回答</h3>
+        <div class="answer" id="multiQueryAnswer"></div>
+        <button id="multiQueryExport" style="margin-top:10px">导出完整响应 JSON</button>
+      </div>
+      <div id="multiQueryHopPanel" hidden style="margin-top:14px"><h3>多跳轨迹</h3><div id="multiQueryHops"></div></div>
+      <details id="multiQueryCandidatesPanel" hidden style="margin-top:14px">
+        <summary>候选池 candidates（可能包含最终引用）</summary><div id="multiQueryCandidates"></div>
+      </details>
+    </div>
+  </section>
+
+  <section id="tab-documents" class="tabs-hidden">
+    <div class="panel">
+      <h2>上传文档<span class="hint">POST /api/v1/documents</span></h2>
+      <div id="uploadError"></div>
+      <div class="row">
+        <div class="field grow">
+          <label for="uploadFile">选择文件（支持 txt / md / pdf / 图片 / 音视频）</label>
+          <input id="uploadFile" type="file" multiple />
+        </div>
+        <button id="uploadSubmit" class="primary">上传</button>
+      </div>
+      <p class="muted" style="margin:10px 0 0;font-size:12px">
+        文本直接解析切块；PDF、图片和音视频按需调用 <span class="mono">media-preprocess</span>
+        生成视觉描述、转写或抽帧，再按 chunk 模态分发到对应的 embedding 服务入库。
+        某一类失败时看「任务」页的 stage 与 attempt；音频失败最常见的报错是
+        <span class="mono">ASR is required to preprocess audio</span>，说明该组件没开 ASR。
+      </p>
+    </div>
+
+    <div class="panel">
+      <h2>
+        文档列表<span class="hint" id="documentsHint"></span>
+        <span style="float:right">
+          <label class="muted" style="font-size:12px">
+            <input type="checkbox" id="autoRefresh" checked /> 自动刷新
+          </label>
+        </span>
+      </h2>
+      <div id="documentsError"></div>
+      <div class="row" style="margin-bottom:10px">
+        <div class="field">
+          <label for="documentsStatus">状态过滤</label>
+          <select id="documentsStatus">
+            <option value="">全部</option>
+            <option value="uploaded">uploaded</option>
+            <option value="processing">processing</option>
+            <option value="ready">ready</option>
+            <option value="failed">failed</option>
+          </select>
+        </div>
+        <button id="documentsReload">刷新</button>
+      </div>
+      <div id="documentsTable"></div>
+    </div>
+  </section>
+
+  <section id="tab-jobs" class="tabs-hidden">
+    <div class="panel">
+      <h2>任务队列<span class="hint">GET /api/v1/jobs</span><span class="hint" id="jobsHint"></span></h2>
+      <div id="jobsError"></div>
+      <div class="row" style="margin-bottom:10px">
+        <div class="field">
+          <label for="jobsStatus">状态过滤</label>
+          <select id="jobsStatus">
+            <option value="">全部</option>
+            <option value="pending">pending</option>
+            <option value="running">running</option>
+            <option value="completed">completed</option>
+            <option value="failed">failed</option>
+            <option value="cancelled">cancelled</option>
+          </select>
+        </div>
+        <button id="jobsReload">刷新</button>
+      </div>
+      <div id="jobsTable"></div>
+    </div>
+  </section>
+
+  <section id="tab-services" class="tabs-hidden">
+    <div class="panel">
+      <h2>服务健康<span class="hint">GET /api/v1/health</span></h2>
+      <p class="muted">此处展示依赖探测摘要；configured 表示已配置但尚未验证实际调用，流量准入以 /api/v1/health/ready 为准。</p>
+      <div id="servicesError"></div>
+      <div id="servicesBody"></div>
+    </div>
+  </section>
+  <section class="panel" aria-label="实际 API 请求与响应">
+    <h2>实际 API 请求与响应 <button id="clearApiLog" type="button">清空</button></h2>
+    <p class="muted">操作按钮后可展开查看真实请求和响应；流式请求逐条记录 SSE 事件。上传文件仅显示文件信息，不包含二进制内容。最多保留最近 20 次请求。</p>
+    <div id="apiLog"><p class="muted">等待请求…</p></div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  tab: "rag", lastHealth: null, busy: false, ragAbort: null, hopById: {},
+  lastRagResponse: null, lastRagRequest: null, lastMultiResponse: null,
+};
+const TERMINAL_DOCUMENT_STATUSES = new Set(["ready", "failed"]);
+const TABS = ["rag", "query", "documents", "jobs", "services"];
+let lastSource = null;
+
+function esc(value) {
+  return String(value === null || value === undefined ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function toast(message, kind) {
+  const box = document.getElementById("toast");
+  const node = document.createElement("div");
+  node.className = kind || "";
+  node.textContent = message;
+  box.appendChild(node);
+  setTimeout(() => node.remove(), kind === "err" ? 8000 : 3500);
+}
+
+/* 独立启动器在后端连不上时返回的是整段 HTML 502 页；压成一行可读信息，
+   不要把原始 HTML 糊到界面上。领域错误（JSON detail）不经过这里。 */
+function humanizeError(value) {
+  const text = String(value === null || value === undefined ? "" : value);
+  if (!/<html|<!doctype/i.test(text)) return text;
+  const message = text.match(/<p>\s*Message:\s*([\s\S]*?)<\/p>/i);
+  const code = text.match(/Error code:\s*(\d+)/i);
+  let body = message ? message[1] : text.replace(/<[^>]+>/g, " ");
+  body = body.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+  return code ? "HTTP " + code[1] + " · " + body : body;
+}
+
+function showError(containerId, error) {
+  const container = document.getElementById(containerId);
+  if (!error) { container.innerHTML = ""; return; }
+  container.innerHTML = '<div class="error-box">' + esc(humanizeError(error)) + "</div>";
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label || "已复制到剪贴板", "ok");
+  } catch (error) {
+    toast("复制失败（需要 https 或 localhost）：" + error.message, "err");
+  }
+}
+
+function downloadJson(filename, payload) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function formatBackendErrors(errors) {
+  return (errors || []).map((item) => {
+    const op = item.operation || item.code || "error";
+    const detail = item.detail || item.message || "";
+    return "• " + op + (detail ? "：" + detail : "");
+  }).join("\n");
+}
+
+const apiRecords = [];
+function renderApiLog() {
+  const root = document.getElementById("apiLog");
+  if (!apiRecords.length) { root.textContent = "等待请求…"; return; }
+  root.replaceChildren(...apiRecords.map(record => {
+    const details = document.createElement("details");
+    details.open = record.open;
+    details.addEventListener("toggle", () => { record.open = details.open; });
+    const summary = document.createElement("summary");
+    summary.textContent = record.method + " " + record.path + " · " + record.status;
+    details.append(summary);
+    for (const [label, value] of [["请求头（应用设置）", record.headers], ["响应头（浏览器可见）", record.responseHeaders || {}], ["请求体", record.request], ["响应 / SSE 事件", record.response]]) {
+      const heading = document.createElement("h3"); heading.textContent = label;
+      const pre = document.createElement("pre");
+      pre.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+      details.append(heading, pre);
+    }
+    return details;
+  }));
+}
+function recordApi(path, options = {}) {
+  let request = options.body ?? null;
+  if (request instanceof FormData) {
+    const fields = {};
+    for (const [key, value] of request.entries()) {
+      const item = value instanceof File ? { name: value.name, size: value.size, type: value.type } : value;
+      (fields[key] ||= []).push(item);
+    }
+    request = fields;
+  } else if (typeof request === "string") {
+    try { request = JSON.parse(request); } catch (_) { /* preserve text */ }
+  }
+  const record = { headers: Object.fromEntries(new Headers(options.headers || (typeof options.body === "string" ? {"Content-Type": "application/json"} : {}))), path, method: options.method || "GET", request, response: null, status: "等待响应", open: true };
+  apiRecords.forEach(item => { item.open = false; });
+  apiRecords.unshift(record); apiRecords.splice(20); renderApiLog();
+  return record;
+}
+document.getElementById("clearApiLog").addEventListener("click", () => { apiRecords.length = 0; renderApiLog(); });
+
+async function api(path, options) {
+  const record = recordApi(path, options);
+
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch (error) {
+    const failure = new Error(
+      "无法连接后端 " + location.origin + "：" + error.message +
+      "\n（说明网关地址没人响应：本地启动器或 port-forward 隧道可能已经退出）"
+    );
+    record.status = "网络错误"; record.response = error.message; renderApiLog();
+    failure.offline = true;
+    throw failure;
+  }
+  record.responseHeaders = Object.fromEntries(response.headers.entries());
+  const text = await response.text();
+  lastSource = response.headers.get("X-RAGBench-Source");
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch (e) { body = text; }
+  record.status = "HTTP " + response.status; record.response = body; renderApiLog();
+  if (!response.ok) {
+    let message = response.status + " " + response.statusText;
+    const detail = body && body.detail ? body.detail : body;
+    if (detail && typeof detail === "object") {
+      message = (detail.code ? detail.code + ": " : "") + (detail.message || JSON.stringify(detail));
+      if (detail.errors) message += "\n" + JSON.stringify(detail.errors);
+    } else if (typeof detail === "string" && detail) {
+      message = detail;
+    }
+    const failure = new Error(message);
+    failure.status = response.status;
+    throw failure;
+  }
+  return body;
+}
+
+function interfaceHint(error, endpoint) {
+  if (error.status === 404 || error.status === 405) {
+    return "\n（当前镜像还没有 " + endpoint + " 接口，重建镜像后这里才会有表格数据）";
+  }
+  return "";
+}
+
+function statusBadge(status) {
+  const value = status || "unknown";
+  let cls = "";
+  if (["ready", "completed", "healthy", "configured"].includes(value)) cls = "ok";
+  else if (["failed", "error", "unavailable"].includes(value)) cls = "err";
+  else if (["processing", "running"].includes(value)) cls = "run";
+  else if (["pending", "uploaded", "cancelled"].includes(value)) cls = "warn";
+  return '<span class="badge ' + cls + '">' + esc(value) + "</span>";
+}
+
+function fmtTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (isNaN(date.getTime())) return esc(value);
+  const pad = (n) => String(n).padStart(2, "0");
+  return pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " " +
+    pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+}
+
+function shortId(value) {
+  if (!value) return "—";
+  return '<span class="mono" title="' + esc(value) + '">' + esc(String(value).slice(0, 8)) + "…</span>";
+}
+
+function table(headers, rows, emptyText) {
+  if (!rows.length) return '<div class="empty">' + esc(emptyText || "暂无数据") + "</div>";
+  return '<div style="overflow:auto"><table><thead><tr>' +
+    headers.map((header) => "<th>" + esc(header) + "</th>").join("") +
+    "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+}
+
+/* ---------- tabs ---------- */
+document.querySelectorAll("nav.tabs button").forEach((button) => {
+  button.addEventListener("click", () => switchTab(button.dataset.tab));
+});
+
+function switchTab(tab) {
+  if (!TABS.includes(tab)) tab = "query";
+  state.tab = tab;
+  if (location.hash !== "#" + tab) {
+    history.replaceState(null, "", "#" + tab);
+  }
+  document.querySelectorAll("nav.tabs button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.tab === tab);
+  });
+  TABS.forEach((name) => {
+    document.getElementById("tab-" + name).classList.toggle("tabs-hidden", name !== tab);
+  });
+  refresh();
+}
+
+window.addEventListener("hashchange", () => {
+  const { tab } = parseHash();
+  if (tab && tab !== state.tab) switchTab(tab);
+});
+
+/* ---------- health ---------- */
+async function loadHealth() {
+  const badge = document.getElementById("modeBadge");
+  try {
+    const health = await api("/api/v1/health");
+    state.lastHealth = health;
+    const dependencies = health.dependencies || {};
+    const entries = Object.entries(dependencies).flatMap(([name, item]) =>
+      name === "embedding_modalities" ? Object.values(item || {}) : [item || {}]);
+    const unavailable = entries.some((item) => !["ready", "configured"].includes(item.status));
+    const unprobed = entries.some((item) => item.status === "configured");
+    const summary = !entries.length ? "已连接 / 无依赖明细"
+      : unavailable ? "依赖异常" : unprobed ? "部分依赖未探活" : "依赖就绪";
+    badge.className = "badge " + (unavailable ? "err" : unprobed || !entries.length ? "warn" : "ok");
+    badge.textContent = "● " + (health.mode || "?") + " / " + summary;
+    renderServices(health);
+  } catch (error) {
+    badge.className = "badge err";
+    badge.textContent = "● 网关不可达";
+    showError("servicesError", "无法获取健康状态：" + error.message);
+    document.getElementById("servicesBody").innerHTML = "";
+  }
+}
+
+function renderServices(health) {
+  const dependencies = health.dependencies || {};
+  // embedding_modalities 是嵌套结构（每个模态一个探针），单独渲染成一张表，
+  // 不混进上面那张扁平的依赖表里。
+  const modalities = dependencies.embedding_modalities || {};
+  const flat = Object.keys(dependencies).filter((name) => name !== "embedding_modalities");
+  const rows = flat.map((name) => {
+    const item = dependencies[name] || {};
+    return "<tr><td class='mono'>" + esc(name) + "</td><td>" + statusBadge(item.status) +
+      "</td><td class='muted'>" + esc(item.target || item.message || "") + "</td></tr>";
+  });
+  const modalityNames = Object.keys(modalities);
+  const readyModalities = modalityNames.filter(
+    (name) => (modalities[name] || {}).status === "ready").length;
+  // /api/v1/health 的 status 是固定的 "healthy"（真正决定能不能接流量的是
+  // /health/ready），所以这里按依赖项自己汇总。注意 "configured" 是 generation
+  // 的正常状态——LLM 配好了但探活默认关着（见 routes.py 的
+  // _generation_health_status），把它当成不健康会让这个角标永远亮着。
+  const OK_STATUSES = ["ready", "configured"];
+  const allDeps = flat.map((name) => dependencies[name] || {})
+    .concat(modalityNames.map((name) => modalities[name] || {}));
+  const readyDeps = allDeps.filter((item) => item.status === "ready").length;
+  const unprobedDeps = allDeps.filter((item) => item.status === "configured").length;
+  const unhealthyDeps = allDeps.filter(
+    (item) => OK_STATUSES.indexOf(item.status) < 0).length;
+  const header = '<div class="kpis" style="margin-bottom:14px">' +
+    '<div class="kpi"><div class="label">部署模式</div><div class="value">' + esc(health.mode || "—") + "</div></div>" +
+    '<div class="kpi"><div class="label">依赖就绪</div><div class="value">' + readyDeps + " / " + allDeps.length +
+      (unhealthyDeps ? ' <span class="badge err">' + unhealthyDeps + " 个不健康</span>" : "") + "</div></div>" +
+    '<div class="kpi"><div class="label">未探活（configured）</div><div class="value">' + unprobedDeps + "</div></div>" +
+    '<div class="kpi"><div class="label">embedding 副本</div><div class="value">' +
+      (modalityNames.length ? readyModalities + " / " + modalityNames.length : "—") + "</div></div>" +
+    '<div class="kpi"><div class="label">网关上报</div><div class="value">' + esc(health.status || "—") + "</div></div>" +
+    "</div>";
+  let modalitySection = "";
+  if (modalityNames.length) {
+    const modalityRows = modalityNames.map((name) => {
+      const item = modalities[name] || {};
+      return "<tr><td class='mono'>embedding-" + esc(name) + "</td><td>" + statusBadge(item.status) +
+        "</td><td class='muted mono'>" + esc(item.target || "") + "</td><td class='muted'>" +
+        esc(item.message || "") + "</td></tr>";
+    });
+    modalitySection = '<div class="panel" style="margin-top:16px">' +
+      '<h2>embedding 模态副本<span class="hint">GET /api/v1/health → embedding_modalities</span></h2>' +
+      table(["副本", "状态", "gRPC target", "详情"], modalityRows, "没有模态副本信息") +
+      "</div>";
+  }
+  document.getElementById("servicesBody").innerHTML = header +
+    table(["依赖", "状态", "详情"], rows, "没有依赖信息") + modalitySection;
+  showError("servicesError", "");
+}
+
+/* ---------- query ---------- */
+function validateQueryInputs(prefix, errorId) {
+  for (const input of document.querySelectorAll('input[id^="' + prefix + '"][type="number"]')) {
+    if (input.value && !input.checkValidity()) {
+      const label = document.querySelector('label[for="' + input.id + '"]');
+      showError(errorId, (label ? label.textContent : input.id) + "：" + input.validationMessage);
+      input.reportValidity();
+      return false;
+    }
+  }
+  const topK = Number(document.getElementById(prefix + "TopK").value) || 5;
+  const candidateK = document.getElementById(prefix + "CandidateK").value;
+  if (candidateK && Number(candidateK) < topK) {
+    showError(errorId, "候选数 candidate_k 必须大于或等于 top_k");
+    return false;
+  }
+  return true;
+}
+
+
+function applyAdvancedOptions(payload, prefix) {
+  const generation = {};
+  const fields = [["Model", "model"], ["MaxTokens", "max_tokens"], ["Temperature", "temperature"], ["TopP", "top_p"], ["FrequencyPenalty", "frequency_penalty"], ["PresencePenalty", "presence_penalty"], ["Seed", "seed"], ["Saturation", "saturation_threshold"], ["Drift", "drift_threshold"]];
+  for (const [suffix, key] of fields) {
+    const input = document.getElementById(prefix + suffix);
+    if (!input || input.value === "") continue;
+    if (!input.checkValidity()) throw new Error(key + " 参数超出范围");
+    const value = suffix === "Model" ? input.value.trim() : Number(input.value);
+    if (["Saturation", "Drift"].includes(suffix)) payload[key] = value;
+    else generation[key] = value;
+  }
+  if (Object.keys(generation).length) payload.generation = generation;
+  return payload;
+}
+
+function applyQueryBudgets(payload, prefix) {
+  for (const [suffix, key] of [["Timeout", "timeout_ms"], ["ContextMaxChars", "context_max_chars"]]) {
+    const input = document.getElementById(prefix + suffix);
+    if (input && input.value !== "") payload[key] = Number(input.value);
+  }
+  if (["rag", "multiQuery"].includes(prefix)) applyAdvancedOptions(payload, prefix);
+  return payload;
+}
+
+function candidateScores(item) {
+  const fields = [["当前", item.score], ["召回", item.retrieval_score], ["重排", item.rerank_score]];
+  return fields.filter(([, value]) => value != null).map(([label, value]) =>
+    esc(label) + " " + esc(typeof value === "number" ? value.toFixed(6) : value)).join("<br>");
+}
+
+function candidateDetails(item) {
+  const metadata = item.metadata || {};
+  const snippet = metadata.content || metadata.derived_text || metadata.ocr || metadata.transcript || metadata.caption || "";
+  const diagnostics = [];
+  const routes = Array.isArray(metadata.retrieval_routes) ? metadata.retrieval_routes : [];
+  if (routes.length) diagnostics.push(["检索通道", routes.join(" / ")]);
+  if (Array.isArray(metadata.rrf_routes)) diagnostics.push(["查询部件通道", metadata.rrf_routes.join(" / ")]);
+  for (const [key, label] of [
+    ["rrf_score", "查询通道 RRF 分数"], ["rerank_strategy", "重排策略"],
+    ["rerank_primary_rank", "原图/正文排名"], ["rerank_text_rank", "文字视角排名"],
+    ["rerank_retrieval_rank", "检索排名"], ["rerank_model_score", "原图/正文模型分"],
+    ["rerank_text_score", "文字视角模型分"], ["rerank_final_score", "融合重排分"],
+  ]) {
+    if (metadata[key] != null) diagnostics.push([label, metadata[key]]);
+  }
+  const detail = diagnostics.length
+    ? diagnostics.map(([label, value]) => "<div>" + esc(label) + "：" + esc(value) + "</div>").join("")
+    : '<div class="muted">此候选未返回通道或双视角诊断；不能据此判断服务开关状态。</div>';
+  return "<div class='snippet'>" + esc(snippet || "（无文本片段）") + "</div>" +
+    "<details><summary>排序诊断 / 元数据</summary>" + detail +
+    (metadata.image_index_text ? "<div>图片辅助文字：</div><pre class='snippet'>" + esc(metadata.image_index_text) + "</pre>" : "") +
+    "<pre class='mono snippet'>" + esc(JSON.stringify(metadata, null, 1)) + "</pre></details>";
+}
+
+function evidenceTable(items, options = {}) {
+  const rows = (items || []).map((item, index) => "<tr>" +
+    "<td>" + (index + 1) + "</td>" +
+    (options.citationIds ? "<td>" + (options.citationIds.has(String(item.id)) ? "最终引用" : "候选") + "</td>" : "") +
+    (options.showHops ? "<td>" + hopBadge(item.id) + "</td>" : "") +
+    "<td class='mono'>" + esc(item.id) + "</td><td>" + statusBadge(item.modality) + "</td>" +
+    "<td class='mono' style='max-width:260px;word-break:break-all'>" + esc(item.source) + "</td>" +
+    "<td class='mono'>" + candidateScores(item) + "</td><td>" + candidateDetails(item) + "</td></tr>");
+  return table(["#"].concat(options.citationIds ? ["采用情况"] : [])
+    .concat(options.showHops ? ["首次命中"] : [])
+    .concat(["片段 ID", "类型", "来源", "分数", "内容 / 诊断"]), rows, "没有结果");
+}
+
+document.getElementById("querySubmit").addEventListener("click", runQuery);
+document.getElementById("queryText").addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") runQuery();
+});
+
+document.getElementById("queryPreviewButton").addEventListener("click", () => runQuery(true));
+async function runQuery(preview = false) {
+  const button = document.getElementById("querySubmit");
+  const query = document.getElementById("queryText").value.trim();
+  if (!query) { showError("queryError", "请输入检索内容"); return; }
+  if (!validateQueryInputs("query", "queryError")) return;
+  const payload = {
+    query: query,
+    top_k: Number(document.getElementById("queryTopK").value) || 5,
+  };
+  const candidateK = document.getElementById("queryCandidateK").value.trim();
+  if (candidateK) payload.candidate_k = Number(candidateK);
+  const modality = document.getElementById("queryModality").value;
+  if (modality) payload.modality_filter = modality;
+  applyQueryBudgets(payload, "query");
+  if (preview === true) {
+    document.getElementById("queryPreview").textContent = JSON.stringify({method: "POST", url: location.origin + "/api/v1/query/text", headers: {"Content-Type": "application/json"}, body: payload}, null, 2);
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = "检索中…";
+  showError("queryError", "");
+  const startedAt = performance.now();
+  try {
+    const response = await api("/api/v1/query/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    renderQueryResult(response, performance.now() - startedAt);
+  } catch (error) {
+    showError("queryError", error.message);
+    document.getElementById("queryResults").innerHTML = "";
+    document.getElementById("querySummaryPanel").hidden = true;
+  } finally {
+    button.disabled = false;
+    button.textContent = "检索";
+  }
+}
+
+function renderQueryResult(response, elapsedMs, label = "检索结果（服务返回的最终排序）") {
+  const results = response.results || [];
+  const timings = response.timings_ms || {};
+  const backendTimings = response.backend_timings_ms || {};
+  const kpis = [
+    ["命中条数", response.total],
+    ["往返耗时", Math.round(elapsedMs) + " ms"],
+  ];
+  Object.keys(timings).forEach((key) => kpis.push([key, Math.round(timings[key]) + " ms"]));
+  Object.keys(backendTimings).forEach((key) => kpis.push(["backend:" + key, Math.round(backendTimings[key]) + " ms"]));
+  document.getElementById("queryKpis").innerHTML = kpis.map(
+    (item) => '<div class="kpi"><div class="label">' + esc(item[0]) + '</div><div class="value">' +
+      esc(item[1]) + "</div></div>"
+  ).join("");
+  document.getElementById("querySummaryPanel").hidden = false;
+
+  if (response.backend_errors && response.backend_errors.length) {
+    showError("queryError", "后端返回错误：" + JSON.stringify(response.backend_errors));
+  }
+
+  document.getElementById("queryResultsLabel").textContent = label;
+  document.getElementById("queryResults").innerHTML = evidenceTable(results);
+}
+
+/* ---------- rag q&a ---------- */
+document.getElementById("ragSubmit").addEventListener("click", runRag);
+document.getElementById("ragStop").addEventListener("click", () => {
+  if (state.ragAbort) state.ragAbort.abort();
+});
+document.getElementById("ragCopyAnswer").addEventListener("click", () => {
+  if (state.lastRagResponse) copyText(state.lastRagResponse.answer || "", "已复制回答");
+});
+document.getElementById("ragCopyCurl").addEventListener("click", () => {
+  if (!state.lastRagRequest) return;
+  const curl = "curl -X POST " + location.origin + "/api/v1/queries \\\n" +
+    "  -H 'Content-Type: application/json' \\\n" +
+    "  -d '" + JSON.stringify(state.lastRagRequest) + "'";
+  copyText(curl, "已复制回放 curl");
+});
+document.getElementById("ragExportTrace").addEventListener("click", () => {
+  if (state.lastRagResponse) downloadJson("ragbench-response.json", state.lastRagResponse);
+});
+document.getElementById("ragQuery").addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") runRag();
+});
+document.getElementById("ragMaxRounds").addEventListener("input", updateRagStreamAvailability);
+document.getElementById("ragMaxRounds").addEventListener("change", updateRagStreamAvailability);
+
+/* /api/v1/queries/stream 明确拒绝 max_rounds > 1，所以多跳时把流式关掉而不是
+   让用户提交后吃一个 400。 */
+function updateRagStreamAvailability() {
+  const rounds = Number(document.getElementById("ragMaxRounds").value) || 1;
+  const stream = document.getElementById("ragStream");
+  const hint = document.getElementById("ragStreamHint");
+  if (rounds > 1) {
+    stream.checked = false;
+    stream.disabled = true;
+    hint.textContent = "多跳只支持非流式（/queries/stream 会 400）";
+  } else {
+    stream.disabled = false;
+    hint.textContent = "";
+  }
+}
+updateRagStreamAvailability();
+
+/* ---------- 问答历史（localStorage，最近 10 条） ---------- */
+const RAG_HISTORY_KEY = "ragbench.rag.history";
+
+function loadRagHistory() {
+  try { return JSON.parse(localStorage.getItem(RAG_HISTORY_KEY)) || []; }
+  catch (e) { return []; }
+}
+
+function recordRagHistory(payload) {
+  if (!payload || !payload.query) return;
+  const entry = {
+    query: payload.query,
+    top_k: payload.top_k,
+    max_rounds: payload.max_rounds || 1,
+    stop_policy: payload.stop_policy || "l1",
+  };
+  const history = loadRagHistory().filter((item) => item.query !== entry.query);
+  history.unshift(entry);
+  const trimmed = history.slice(0, 10);
+  try { localStorage.setItem(RAG_HISTORY_KEY, JSON.stringify(trimmed)); }
+  catch (e) { /* private mode / quota — history is best-effort */ }
+  renderRagHistory(trimmed);
+}
+
+function renderRagHistory(history) {
+  const box = document.getElementById("ragHistory");
+  const items = history || loadRagHistory();
+  if (!items.length) { box.innerHTML = ""; return; }
+  box.innerHTML = '<span class="muted" style="font-size:12px;align-self:center">最近：</span>' +
+    items.map((item, index) => {
+      const tip = item.query + "（top_k " + item.top_k + " · " + item.max_rounds +
+        " 跳 · " + item.stop_policy + "）";
+      const label = item.query.length > 24 ? item.query.slice(0, 24) + "…" : item.query;
+      return '<button class="chip" data-index="' + index + '" title="' + esc(tip) + '">' +
+        esc(label) + "</button>";
+    }).join("");
+  box.querySelectorAll("button.chip").forEach((button) => {
+    button.addEventListener("click", () => {
+      const item = items[Number(button.dataset.index)];
+      if (!item) return;
+      document.getElementById("ragQuery").value = item.query;
+      document.getElementById("ragTopK").value = item.top_k;
+      document.getElementById("ragMaxRounds").value = item.max_rounds;
+      document.getElementById("ragStopPolicy").value = item.stop_policy;
+      updateRagStreamAvailability();
+    });
+  });
+}
+
+/* ---------- 可分享的 URL 参数：#rag?q=...&k=5&rounds=2&policy=l1 ---------- */
+function parseHash() {
+  const raw = location.hash.replace(/^#/, "");
+  const [tab, query] = raw.split("?", 2);
+  const params = {};
+  new URLSearchParams(query || "").forEach((value, key) => { params[key] = value; });
+  return { tab: tab || "rag", params };
+}
+
+function applyRagParams(params) {
+  if (!params) return;
+  if (params.q) document.getElementById("ragQuery").value = params.q;
+  if (params.k) document.getElementById("ragTopK").value = params.k;
+  if (params.rounds) document.getElementById("ragMaxRounds").value = params.rounds;
+  if (params.policy) document.getElementById("ragStopPolicy").value = params.policy;
+  updateRagStreamAvailability();
+}
+
+/* Minimal markdown rendering: escape first, then re-introduce a fixed tag
+   whitelist so model output can never inject markup. */
+function renderAnswerText(value) {
+  let html = esc(value || "");
+  html = html.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (match, code) =>
+    "<pre class='mono'>" + code.replace(/\n$/, "") + "</pre>");
+  html = html.replace(/`([^`\n]+)`/g, "<code class='mono'>$1</code>");
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  return html;
+}
+
+function renderRagKpis(extra) {
+  return extra.map((item) =>
+    '<div class="kpi"><div class="label">' + esc(item[0]) + '</div><div class="value">' +
+    esc(item[1]) + "</div></div>").join("");
+}
+
+function ragTimingKpis(timings, backendTimings) {
+  const kpis = [];
+  Object.keys(timings || {}).forEach((key) => kpis.push([key, Math.round(timings[key]) + " ms"]));
+  Object.keys(backendTimings || {}).forEach((key) => kpis.push(["backend:" + key, Math.round(backendTimings[key]) + " ms"]));
+  return kpis;
+}
+
+function renderRagSources(citations) {
+  document.getElementById("ragCitations").innerHTML = evidenceTable(citations, { showHops: hasHopIndex() });
+}
+
+function renderRagCandidates(candidates) {
+  const items = candidates || [];
+  document.getElementById("ragCandidateCount").textContent = items.length;
+  const citationIds = new Set(((state.lastRagResponse || {}).citations || []).map((item) => String(item.id)));
+  document.getElementById("ragCandidates").innerHTML = evidenceTable(items, { showHops: hasHopIndex(), citationIds });
+}
+
+/* L1/L2/L3 的停止原因：converged / score_saturation / drift_detected /
+   evidence_sufficient 都算"提前收敛"，max_rounds 才算把预算用满。 */
+const STOP_REASON_LABELS = {
+  max_rounds: "用满预算",
+  converged: "自然收敛（零新增）",
+  score_saturation: "分数饱和",
+  drift_detected: "分数漂移",
+  evidence_sufficient: "裁判判定足够",
+};
+
+function stopReasonBadge(reason) {
+  if (!reason) return '<span class="badge">继续</span>';
+  const cls = reason === "max_rounds" ? "warn" : "ok";
+  const label = STOP_REASON_LABELS[reason] || reason;
+  return '<span class="badge ' + cls + '" title="' + esc(reason) + '">' + esc(label) + "</span>";
+}
+
+/* id -> 最早检索到它的跳数，用于在引用/候选里标注"第几跳命中"。 */
+function buildHopIndex(hopTrace) {
+  const index = {};
+  (hopTrace || []).forEach((hop) => {
+    (hop.retrieved_ids || []).forEach((id) => {
+      if (index[id] === undefined) index[id] = hop.hop;
+    });
+  });
+  return index;
+}
+
+function hopBadge(id) {
+  const hop = (state.hopById || {})[id];
+  if (hop === undefined) return '<span class="badge">—</span>';
+  return '<span class="badge ok" title="首次在第 ' + hop + ' 跳检索到">第 ' + hop + ' 跳</span>';
+}
+
+/* 单轮检索没有跳数信息，此时隐藏"首次命中"列，避免整列都是 —。 */
+function hasHopIndex() {
+  return Object.keys(state.hopById || {}).length > 0;
+}
+
+/* 每次循环的查询演化：第几跳 -> 查询 -> 新增了哪些 id -> 何时停止。 */
+function renderHopFlow(hopTrace) {
+  const flow = document.getElementById("ragHopFlow");
+  const steps = (hopTrace || []).map((hop) => {
+    const newIds = hop.new_ids || [];
+    const detail = "新增 " + hop.new_unique_ids + " 条" +
+      (newIds.length ? "（id " + esc(newIds.join(", ")) + "）" : "");
+    return '<div class="hopstep">' +
+      '<span class="badge run">第 ' + esc(hop.hop) + ' 跳</span>' +
+      '<span class="hopq">' + esc(hop.query) + '</span>' +
+      '<span class="muted" style="font-size:12px">' + detail + '</span>' +
+      stopReasonBadge(hop.stop_reason) +
+      '</div>';
+  });
+  flow.innerHTML = steps.join("");
+}
+
+function renderRagHops(hopTrace) {
+  const rows = (hopTrace || []).map((hop) => "<tr>" +
+    "<td>" + esc(hop.hop) + "</td>" +
+    "<td class='mono' style='max-width:320px;word-break:break-all' title='" + esc(hop.query) + "'>" +
+      esc(hop.query) + "</td>" +
+    "<td>" + esc(hop.new_unique_ids) + "</td>" +
+    "<td class='mono' style='max-width:220px;word-break:break-all' title='" + esc((hop.retrieved_ids || []).join(", ")) + "'>" +
+      esc((hop.retrieved_ids || []).join(", ") || "—") + "</td>" +
+    "<td>" + esc(hop.evidence_size) + "</td>" +
+    "<td>" + stopReasonBadge(hop.stop_reason) + "</td>" +
+    "<td class='mono'>" + (hop.top_rerank_score == null ? "—" : Number(hop.top_rerank_score).toFixed(4)) + "</td>" +
+    "<td class='mono'>" + (hop.elapsed_ms == null ? "—" : Math.round(hop.elapsed_ms) + " ms") + "</td>" +
+    "<td>" + (hop.planner_degraded
+      ? '<span class="badge warn">降级到桩</span>'
+      : '<span class="badge ok">未报告降级</span>') + "</td>" +
+    "</tr>");
+  document.getElementById("ragHops").innerHTML = table(
+    ["跳", "本跳查询", "新增", "本跳命中 id", "证据池", "停止原因", "最高 rerank", "耗时", "planner"],
+    rows, "没有多跳轨迹"
+  );
+  renderHopFlow(hopTrace);
+}
+
+function ragPayload() {
+  const query = document.getElementById("ragQuery").value.trim();
+  if (!query) { showError("ragError", "请输入问题"); return null; }
+  if (!validateQueryInputs("rag", "ragError")) return null;
+  const payload = {
+    query: query,
+    top_k: Number(document.getElementById("ragTopK").value) || 5,
+  };
+  const candidateK = document.getElementById("ragCandidateK").value.trim();
+  if (candidateK) payload.candidate_k = Number(candidateK);
+  const modality = document.getElementById("ragModality").value;
+  if (modality) payload.modality_filter = modality;
+  const rounds = Number(document.getElementById("ragMaxRounds").value) || 1;
+  payload.max_rounds = Math.min(10, Math.max(1, Math.round(rounds)));
+  payload.stop_policy = document.getElementById("ragStopPolicy").value || "l1";
+  return applyQueryBudgets(payload, "rag");
+}
+
+document.getElementById("ragPreviewButton").addEventListener("click", () => {
+  try {
+    const payload = ragPayload();
+    if (!payload) return;
+    const path = document.getElementById("ragStream").checked && payload.max_rounds === 1 ? "/api/v1/queries/stream" : "/api/v1/queries";
+    document.getElementById("ragPreview").textContent = JSON.stringify({method: "POST", url: location.origin + path, headers: {"Content-Type": "application/json"}, body: payload}, null, 2);
+  } catch (error) { showError("ragError", error.message); }
+});
+
+function setRagBusy(busy, label) {
+  state.busy = busy;
+  const submit = document.getElementById("ragSubmit");
+  submit.disabled = busy;
+  submit.textContent = busy ? (label || "生成中…") : "提问";
+  document.getElementById("ragStop").hidden = !busy;
+}
+
+function startRagRun() {
+  showError("ragError", "");
+  const answer = document.getElementById("ragAnswer");
+  answer.classList.add("streaming");
+  answer.innerHTML = '<span class="muted">检索中…</span>';
+  document.getElementById("ragAnswerPanel").hidden = false;
+  document.getElementById("ragHopPanel").hidden = true;
+  document.getElementById("ragCitationsPanel").hidden = true;
+  document.getElementById("ragCandidatesPanel").hidden = true;
+  document.getElementById("ragModelHint").textContent = "";
+  document.getElementById("ragKpis").innerHTML = "";
+  document.getElementById("ragCitationsHint").textContent = "";
+  document.getElementById("ragHopSummary").textContent = "";
+  document.getElementById("ragHopFlow").innerHTML = "";
+  document.getElementById("ragActions").hidden = true;
+  state.lastRagResponse = null;
+  state.hopById = {};
+}
+
+function finishRagRun(response, elapsedMs) {
+  const answer = document.getElementById("ragAnswer");
+  answer.classList.remove("streaming");
+  answer.innerHTML = renderAnswerText(response.answer);
+  const hint = [];
+  if (response.model) hint.push("model: " + response.model);
+  hint.push("往返 " + Math.round(elapsedMs) + " ms");
+  if (response.run_id) hint.push("run " + shortIdText(response.run_id));
+  if (response.request_id) hint.push("请求 " + shortIdText(response.request_id));
+  if (response.trace_id) hint.push("trace " + shortIdText(response.trace_id));
+  document.getElementById("ragModelHint").textContent = hint.join(" · ");
+  state.lastRagResponse = response;
+  document.getElementById("ragActions").hidden = false;
+  const hopTrace = response.hop_trace || [];
+  state.hopById = buildHopIndex(hopTrace);
+  const lastStop = hopTrace.map((hop) => hop.stop_reason).filter(Boolean).pop();
+  document.getElementById("ragHopSummary").textContent = hopTrace.length
+    ? "共 " + hopTrace.length + " 跳 · 停止：" + (lastStop ? (STOP_REASON_LABELS[lastStop] || lastStop) : "—")
+    : "";
+  const kpis = [["引用条数", (response.citations || []).length],
+                ["候选条数", (response.candidates || []).length],
+                ["检索跳数", hopTrace.length || 1]]
+    .concat(lastStop
+      ? [["停止原因", STOP_REASON_LABELS[lastStop] || lastStop]]
+      : [])
+    .concat(ragTimingKpis(response.timings_ms, response.backend_timings_ms));
+  document.getElementById("ragKpis").innerHTML = renderRagKpis(kpis);
+  renderRagHops(hopTrace);
+  document.getElementById("ragHopPanel").hidden = !hopTrace.length;
+  recordRagHistory(state.lastRagRequest);
+  if (hopTrace.some((hop) => hop.planner_degraded)) {
+    toast("有跳的 planner 降级到桩（重复上一跳查询），结果可能不是最优", "err");
+  }
+  renderRagSources(response.citations);
+  document.getElementById("ragCitationsPanel").hidden = !(response.citations || []).length;
+  document.getElementById("ragCitationsHint").textContent =
+    "共 " + (response.citations || []).length + " 条";
+  renderRagCandidates(response.candidates);
+  document.getElementById("ragCandidatesPanel").hidden = !(response.candidates || []).length;
+  if (response.backend_errors && response.backend_errors.length) {
+    showError("ragError", "后端返回错误：\n" + formatBackendErrors(response.backend_errors));
+  }
+}
+
+async function runRagOnce(payload, startedAt) {
+  const body = await api("/api/v1/queries", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  finishRagRun(body, performance.now() - startedAt);
+}
+
+async function runRagStream(payload, startedAt) {
+  const controller = new AbortController();
+  state.ragAbort = controller;
+  const record = recordApi("/api/v1/queries/stream", { method: "POST", body: JSON.stringify(payload) });
+  let response;
+  try { response = await fetch("/api/v1/queries/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: controller.signal,
+  }); } catch (error) {
+    record.status = "网络错误 / 已取消"; record.response = error.message; renderApiLog(); throw error;
+  }
+  record.responseHeaders = Object.fromEntries(response.headers.entries());
+  record.status = "HTTP " + response.status;
+  record.response = []; renderApiLog();
+  if (!response.ok) {
+    const text = await response.text();
+    try { record.response = JSON.parse(text); } catch (_) { record.response = text; }
+    renderApiLog();
+    let detail = text;
+    try { const parsed = JSON.parse(text); detail = parsed.detail || parsed; } catch (e) { /* keep raw */ }
+    const failure = new Error(typeof detail === "object"
+      ? (detail.code ? detail.code + ": " : "") + (detail.message || JSON.stringify(detail))
+      : String(detail));
+    failure.status = response.status;
+    throw failure;
+  }
+  const answer = document.getElementById("ragAnswer");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  let citations = [];
+  let meta = {};
+  let gotToken = false;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let boundary;
+    while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let eventName = "message";
+      const dataLines = [];
+      frame.split("\n").forEach((line) => {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      });
+      if (!dataLines.length) continue;
+      let data = null;
+      try { data = JSON.parse(dataLines.join("\n")); } catch (e) { continue; }
+      record.response.push({ event: eventName, data });
+      renderApiLog();
+      if (eventName === "status") {
+        document.getElementById("ragModelHint").textContent = "请求 " + shortIdText(data.request_id);
+      } else if (eventName === "citations") {
+        citations = data.citations || [];
+        document.getElementById("ragCitationsHint").textContent = "已召回 " + citations.length + " 条，正在生成";
+      } else if (eventName === "token") {
+        gotToken = true;
+        text += data.text || "";
+        answer.innerHTML = renderAnswerText(text);
+      } else if (eventName === "done") {
+        meta = data || {};
+      } else if (eventName === "error") {
+        throw new Error(data.message || JSON.stringify(data));
+      }
+    }
+  }
+  if (!gotToken && !text) throw new Error("流式响应未返回任何内容，请改用非流式输出");
+  finishRagRun({
+    answer: text,
+    citations: citations,
+    // SSE 契约只推送最终 citations，拿不到完整候选池；这里不要用同一份
+    // 数据冒充 candidates，否则页面会给出错误的"候选条数"。
+    candidates: [],
+    timings_ms: meta.timings_ms || {},
+    backend_timings_ms: meta.backend_timings_ms || {},
+    backend_errors: meta.backend_errors || [],
+    model: meta.model || "",
+  }, performance.now() - startedAt);
+}
+
+function shortIdText(value) {
+  return value ? String(value).slice(0, 8) + "…" : "—";
+}
+
+async function runRag() {
+  let payload;
+  try { payload = ragPayload(); } catch (error) { showError("ragError", error.message); return; }
+  if (!payload) return;
+  state.lastRagRequest = payload;
+  startRagRun();
+  setRagBusy(true);
+  const startedAt = performance.now();
+  // 多跳不支持 SSE：即使复选框状态没同步也不走流式。
+  const useStream = document.getElementById("ragStream").checked && (payload.max_rounds || 1) === 1;
+  try {
+    if (useStream) {
+      try {
+        await runRagStream(payload, startedAt);
+        return;
+      } catch (error) {
+        if (error.name === "AbortError") { toast("已停止生成", "ok"); throw error; }
+        toast("流式输出失败，回退到一次性返回：" + error.message, "err");
+        startRagRun();
+      }
+    }
+    await runRagOnce(payload, startedAt);
+  } catch (error) {
+    if (error.name === "AbortError") {
+      document.getElementById("ragAnswer").classList.remove("streaming");
+      return;
+    }
+    showError("ragError", error.message + interfaceHint(error, "POST /api/v1/queries"));
+    const answerBox = document.getElementById("ragAnswer");
+    answerBox.classList.remove("streaming");
+    answerBox.innerHTML = '<span class="muted">未返回结果</span>';
+  } finally {
+    state.ragAbort = null;
+    setRagBusy(false);
+  }
+}
+
+/* ---------- image query ---------- */
+document.getElementById("imageQuerySubmit").addEventListener("click", runImageQuery);
+
+async function runImageQuery() {
+  const input = document.getElementById("imageQueryFile");
+  const button = document.getElementById("imageQuerySubmit");
+  const file = (input.files || [])[0];
+  if (!file) { showError("imageQueryError", "请先选择图片"); return; }
+  if (!validateQueryInputs("imageQuery", "imageQueryError")) return;
+  const form = new FormData();
+  form.append("image", file, file.name);
+  const params = new URLSearchParams({
+    top_k: String(Number(document.getElementById("imageQueryTopK").value) || 5),
+  });
+  const candidateK = document.getElementById("imageQueryCandidateK").value;
+  const modality = document.getElementById("imageQueryModality").value;
+  const timeout = document.getElementById("imageQueryTimeout").value;
+  if (candidateK) params.set("candidate_k", candidateK);
+  if (modality) params.set("modality_filter", modality);
+  if (timeout) params.set("timeout_ms", timeout);
+  button.disabled = true;
+  button.textContent = "检索中…";
+  showError("imageQueryError", "");
+  const startedAt = performance.now();
+  try {
+    const response = await api("/api/v1/query/image?" + params.toString(), {
+      method: "POST",
+      body: form,
+    });
+    renderQueryResult(response, performance.now() - startedAt);
+    toast("图片检索完成", "ok");
+  } catch (error) {
+    showError("imageQueryError", error.message + interfaceHint(error, "POST /api/v1/query/image"));
+  } finally {
+    button.disabled = false;
+    button.textContent = "以图检索";
+  }
+}
+
+/* ---------- multimodal (parts) query ---------- */
+document.getElementById("multiQueryExport").addEventListener("click", () => {
+  if (state.lastMultiResponse) downloadJson("ragbench-multimodal-response.json", state.lastMultiResponse);
+});
+document.getElementById("multiQuerySubmit").addEventListener("click", runMultiQuery);
+
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("读取文件失败：" + file.name));
+    reader.readAsDataURL(file);
+  });
+}
+
+document.getElementById("multiQueryPreviewButton").addEventListener("click", () => runMultiQuery(true));
+async function runMultiQuery(preview = false) {
+  const multiPreviewOnly = preview === true;
+  const button = document.getElementById("multiQuerySubmit");
+  const text = document.getElementById("multiQueryText").value.trim();
+  const imageFile = (document.getElementById("multiQueryImage").files || [])[0];
+  const audioFile = (document.getElementById("multiQueryAudio").files || [])[0];
+  const videoFile = (document.getElementById("multiQueryVideo").files || [])[0];
+  showError("multiQueryError", "");
+  if (!text && !imageFile && !audioFile && !videoFile) {
+    showError("multiQueryError", "至少给一项：文本 / 图片 / 音频 / 视频");
+    return;
+  }
+  if (!validateQueryInputs("multiQuery", "multiQueryError")) return;
+  const start = document.getElementById("multiQueryVideoStart").value;
+  const end = document.getElementById("multiQueryVideoEnd").value;
+  if ((start || end) && !videoFile) {
+    showError("multiQueryError", "设置视频时间范围时，请先选择视频文件");
+    return;
+  }
+  if (end !== "" && Number(end) <= Number(start || 0)) {
+    showError("multiQueryError", "视频结束时间必须大于开始时间");
+    return;
+  }
+  if (!multiPreviewOnly) {
+  state.lastMultiResponse = null;
+  document.getElementById("multiQueryAnswerPanel").hidden = true;
+  document.getElementById("multiQueryCandidatesPanel").hidden = true;
+  document.getElementById("multiQueryHopPanel").hidden = true;
+  document.getElementById("queryResults").innerHTML = "";
+  document.getElementById("queryResultsLabel").textContent = "等待多模态查询结果…";
+  document.getElementById("querySummaryPanel").hidden = true;
+  }
+  button.disabled = true;
+  button.textContent = "检索中…";
+  const startedAt = performance.now();
+  try {
+    const parts = [];
+    if (text) parts.push({ kind: "text", text: text });
+    if (imageFile) {
+      parts.push({
+        kind: "image",
+        filename: imageFile.name,
+        mime_type: imageFile.type || "image/png",
+        data_url: await fileToDataUrl(imageFile),
+      });
+    }
+    if (audioFile) {
+      parts.push({
+        kind: "audio",
+        filename: audioFile.name,
+        mime_type: audioFile.type || "audio/wav",
+        data_url: await fileToDataUrl(audioFile),
+      });
+    }
+    if (videoFile) {
+      parts.push({
+        kind: "video",
+        filename: videoFile.name,
+        mime_type: videoFile.type || "video/mp4",
+        data_url: await fileToDataUrl(videoFile),
+        ...(start !== "" ? { start_seconds: Number(start) } : {}),
+        ...(end !== "" ? { end_seconds: Number(end) } : {}),
+      });
+    }
+    const payload = {
+      parts: parts, top_k: Number(document.getElementById("multiQueryTopK").value) || 5,
+      max_rounds: Number(document.getElementById("multiQueryMaxRounds").value) || 1,
+      stop_policy: document.getElementById("multiQueryStopPolicy").value,
+    };
+    applyQueryBudgets(payload, "multiQuery");
+    const candidateK = Number(document.getElementById("multiQueryCandidateK").value);
+    if (candidateK) payload.candidate_k = candidateK;
+    const modality = document.getElementById("multiQueryModality").value;
+    if (modality) payload.modality_filter = modality;
+    if (multiPreviewOnly) {
+      document.getElementById("multiQueryPreview").textContent = JSON.stringify({method: "POST", url: location.origin + "/api/v1/queries", headers: {"Content-Type": "application/json"}, body: payload}, null, 2);
+      return;
+    }
+    const response = await api("/api/v1/queries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    // Final citations and the larger candidate pool have distinct meanings.
+    state.lastMultiResponse = response;
+    const citations = response.citations || [];
+    const candidates = response.candidates || [];
+    renderQueryResult(
+      Object.assign({}, response, { results: citations, total: citations.length }),
+      performance.now() - startedAt, "多模态查询：最终引用 citations"
+    );
+    const citationIds = new Set(citations.map((item) => String(item.id)));
+    document.getElementById("multiQueryCandidates").innerHTML = evidenceTable(candidates, { citationIds });
+    document.getElementById("multiQueryCandidatesPanel").hidden = !candidates.length;
+    const hops = response.hop_trace || [];
+    document.getElementById("multiQueryHopPanel").hidden = !hops.length;
+    const hopRows = hops.map((hop) => "<tr><td>" + esc(hop.hop) + "</td><td>" + esc(hop.query) +
+      "</td><td>" + esc(hop.new_unique_ids) + "</td><td>" + esc(hop.evidence_size) +
+      "</td><td>" + esc(STOP_REASON_LABELS[hop.stop_reason] || hop.stop_reason || "—") +
+      "</td><td>" + esc(Math.round(hop.elapsed_ms)) + " ms</td><td>" + (hop.planner_degraded ? "已降级" : "正常") + "</td></tr>");
+    document.getElementById("multiQueryHops").innerHTML = table(
+      ["跳", "本跳查询", "新增证据", "证据池", "停止原因", "耗时", "规划器"], hopRows, "没有多跳轨迹"
+    );
+    document.getElementById("multiQueryAnswer").innerHTML = renderAnswerText(response.answer);
+    document.getElementById("multiQueryAnswerPanel").hidden = false;
+    if (hops.some((hop) => hop.planner_degraded)) toast("多跳规划器发生降级，请查看轨迹", "err");
+    toast("多模态问答完成（" + citations.length + " 条最终引用）", "ok");
+  } catch (error) {
+    showError("multiQueryError", error.message + interfaceHint(error, "POST /api/v1/queries"));
+  } finally {
+    button.disabled = false;
+    button.textContent = "查询并生成答案";
+  }
+}
+
+/* ---------- upload ---------- */
+document.getElementById("uploadSubmit").addEventListener("click", uploadFiles);
+
+async function uploadFiles() {
+  const input = document.getElementById("uploadFile");
+  const button = document.getElementById("uploadSubmit");
+  const files = Array.from(input.files || []);
+  if (!files.length) { showError("uploadError", "请先选择文件"); return; }
+  button.disabled = true;
+  button.textContent = "上传中…";
+  let succeeded = 0;
+  const messages = [];
+  for (const file of files) {
+    const form = new FormData();
+    form.append("document", file, file.name);
+    try {
+      const response = await api("/api/v1/documents", { method: "POST", body: form });
+      succeeded += 1;
+      messages.push(file.name + " → " + response.status + " (doc " + String(response.document_id).slice(0, 8) + "…)");
+    } catch (error) {
+      messages.push(file.name + " → 失败: " + error.message);
+    }
+  }
+  showError("uploadError", succeeded === files.length ? "" : messages.join("\n"));
+  toast(messages.join("\n"), succeeded === files.length ? "ok" : "err");
+  button.disabled = false;
+  button.textContent = "上传";
+  input.value = "";
+  await loadDocuments();
+  await loadJobs();
+}
+
+/* ---------- documents ---------- */
+document.getElementById("documentsReload").addEventListener("click", loadDocuments);
+document.getElementById("documentsStatus").addEventListener("change", loadDocuments);
+document.getElementById("jobsReload").addEventListener("click", loadJobs);
+document.getElementById("jobsStatus").addEventListener("change", loadJobs);
+document.getElementById("refreshAll").addEventListener("click", refresh);
+
+async function loadDocuments() {
+  const status = document.getElementById("documentsStatus").value;
+  const path = "/api/v1/documents?limit=100" + (status ? "&status=" + encodeURIComponent(status) : "");
+  try {
+    const body = await api(path);
+    const documents = body.documents || [];
+    document.getElementById("documentsHint").textContent =
+      "共 " + body.total + " 条" + (lastSource ? "（数据来自数据库兜底）" : "");
+    const rows = documents.map((doc) => {
+      const busy = !TERMINAL_DOCUMENT_STATUSES.has(doc.status);
+      return "<tr>" +
+        "<td>" + esc(doc.filename) + "</td>" +
+        "<td>" + statusBadge(doc.status) + "</td>" +
+        "<td>" + shortId(doc.document_id) + "</td>" +
+        "<td class='muted'>" + fmtTime(doc.created_at) + "</td>" +
+        "<td class='muted'>" + fmtTime(doc.updated_at) + "</td>" +
+        "<td>" +
+          "<button data-copy='" + esc(doc.document_id) + "'>复制 ID</button> " +
+          "<button data-reindex='" + esc(doc.document_id) + "'>重解析</button> " +
+          "<button class='danger' data-delete='" + esc(doc.document_id) + "'" +
+            (busy ? " disabled title='任务进行中，先取消任务'" : "") + ">删除</button>" +
+        "</td>" +
+        "</tr>";
+    });
+    document.getElementById("documentsTable").innerHTML = table(
+      ["文件名", "状态", "document_id", "创建时间", "更新时间", "操作"], rows, "还没有文档"
+    );
+    showError("documentsError", "");
+  } catch (error) {
+    showError("documentsError", "文档列表加载失败：" + error.message +
+      interfaceHint(error, "GET /api/v1/documents"));
+    document.getElementById("documentsTable").innerHTML = "";
+  }
+  bindRowActions();
+}
+
+function bindRowActions() {
+  document.querySelectorAll("button[data-copy]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(button.dataset.copy); toast("已复制 " + button.dataset.copy, "ok"); }
+      catch (error) { toast("复制失败：" + error.message, "err"); }
+    });
+  });
+  document.querySelectorAll("button[data-reindex]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await api("/api/v1/documents/" + button.dataset.reindex + "/reindex", { method: "POST" });
+        toast("已提交重解析", "ok");
+        await loadJobs();
+        await loadDocuments();
+      } catch (error) { toast("重解析失败：" + error.message, "err"); }
+    });
+  });
+  document.querySelectorAll("button[data-delete]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (!confirm("确认删除该文档（含已入库向量）？")) return;
+      try {
+        await api("/api/v1/documents/" + button.dataset.delete, { method: "DELETE" });
+        toast("已提交删除", "ok");
+        await loadDocuments();
+        await loadJobs();
+      } catch (error) { toast("删除失败：" + error.message, "err"); }
+    });
+  });
+  document.querySelectorAll("button[data-cancel]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await api("/api/v1/jobs/" + button.dataset.cancel + "/cancel", { method: "POST" });
+        toast("已取消任务", "ok");
+        await loadJobs();
+      } catch (error) { toast("取消失败：" + error.message, "err"); }
+    });
+  });
+  document.querySelectorAll("button[data-retry]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await api("/api/v1/jobs/" + button.dataset.retry + "/retry", { method: "POST" });
+        toast("已重新入队", "ok");
+        await loadJobs();
+      } catch (error) { toast("重试失败：" + error.message, "err"); }
+    });
+  });
+}
+
+/* ---------- jobs ---------- */
+async function loadJobs() {
+  const status = document.getElementById("jobsStatus").value;
+  const path = "/api/v1/jobs?limit=100" + (status ? "&status=" + encodeURIComponent(status) : "");
+  try {
+    const body = await api(path);
+    const jobs = body.jobs || [];
+    document.getElementById("jobsHint").textContent =
+      "共 " + body.total + " 条" + (lastSource ? "（数据来自数据库兜底）" : "");
+    const rows = jobs.map((job) => {
+      const active = ["pending", "running"].includes(job.status);
+      const retried = Number(job.attempt || 0) > 2;
+      return "<tr>" +
+        "<td>" + statusBadge(job.status) + "</td>" +
+        "<td class='mono'>" + esc(job.stage) + "</td>" +
+        "<td class='mono'" + (retried ? " style='color:#d97706;font-weight:600'" : "") + ">" +
+          esc(job.attempt) + "</td>" +
+        "<td>" + esc(job.document_filename || "—") + "</td>" +
+        "<td class='mono'>" + esc(job.chunks === null || job.chunks === undefined ? "—" : job.chunks) + "</td>" +
+        "<td class='muted' style='max-width:280px;word-break:break-word'>" + esc(job.error || "") + "</td>" +
+        "<td class='muted'>" + fmtTime(job.updated_at) + "</td>" +
+        "<td>" +
+          (active ? "<button class='danger' data-cancel='" + esc(job.job_id) + "'>取消</button> " : "") +
+          (!active ? "<button data-retry='" + esc(job.job_id) + "'>重试</button> " : "") +
+          "<button data-copy='" + esc(job.job_id) + "'>复制 ID</button>" +
+        "</td>" +
+        "</tr>";
+    });
+    document.getElementById("jobsTable").innerHTML = table(
+      ["状态", "阶段 stage", "attempt", "文件名", "chunks", "错误", "更新时间", "操作"],
+      rows, "没有任务"
+    );
+    showError("jobsError", "");
+    bindRowActions();
+  } catch (error) {
+    showError("jobsError", "任务列表加载失败：" + error.message +
+      interfaceHint(error, "GET /api/v1/jobs"));
+    document.getElementById("jobsTable").innerHTML = "";
+  }
+}
+
+/* ---------- refresh loop ---------- */
+async function refresh() {
+  await loadHealth();
+  if (state.tab === "documents") await loadDocuments();
+  if (state.tab === "jobs") await loadJobs();
+}
+
+setInterval(() => {
+  if (!document.getElementById("autoRefresh").checked) return;
+  if (state.tab === "documents") loadDocuments();
+  if (state.tab === "jobs") loadJobs();
+}, 5000);
+
+setInterval(loadHealth, 15000);
+const initialHash = parseHash();
+applyRagParams(initialHash.params);
+renderRagHistory();
+switchTab(initialHash.tab);
+</script>
+</body>
+</html>

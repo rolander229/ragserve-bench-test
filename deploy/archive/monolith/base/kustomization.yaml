@@ -1,0 +1,7 @@
+# Archived monolith manifest; not the current deployment baseline.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - config-and-storage-claims.yaml
+  - resource-policy.yaml
+  - application.yaml

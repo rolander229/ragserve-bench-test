@@ -1,0 +1,63 @@
+# 集群内构建 GPU reranker 镜像（Dockerfile.gpu 的 reranker target）。
+#
+# 与 kaniko-gpu-embedding.yaml 唯一的差别是 target 和 tag。reranker 运行时固定
+# transformers 4.47.1，embedding 用 5.x——这两个 target 不能混用同一个 tag。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: ragbench-kaniko-gpu-reranker-
+  namespace: ragbench-gpu
+  labels:
+    app.kubernetes.io/component: image-build
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: image-build
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/hostname: worker-01
+      imagePullSecrets:
+        - name: harbor-credentials
+      containers:
+        - name: kaniko
+          image: gcr.io/kaniko-project/executor:v1.23.2-debug
+          args:
+            - --context=dir:///workspace
+            - --dockerfile=/workspace/Dockerfile.gpu
+            - --target=reranker
+            # ↓ 每次构建改这里的 tag
+            - --destination=registry.example.com/ragbench:gpu-YYYYMMDD-reranker
+            - --digest-file=/workspace/reranker.digest
+            - --build-arg=PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+            - --build-arg=TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
+            - --skip-unused-stages=true
+            - --cache=true
+            - --cache-repo=registry.example.com/ragbench/cache
+            - --compressed-caching=false
+            - --verbosity=info
+          env:
+            - name: GODEBUG
+              value: http2client=0
+          resources:
+            requests: {cpu: 100m, memory: 1Gi}
+            limits: {cpu: "4", memory: 8Gi}
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: docker-config
+              mountPath: /kaniko/.docker
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: gpu-build-workspace
+        - name: docker-config
+          secret:
+            secretName: harbor-credentials
+            items:
+              - key: .dockerconfigjson
+                path: config.json

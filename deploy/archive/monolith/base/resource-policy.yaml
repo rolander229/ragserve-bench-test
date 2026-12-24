@@ -1,0 +1,50 @@
+# Archived monolith manifest; not the current deployment baseline.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: ragbench-quota
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 12Gi
+    limits.cpu: "6"
+    limits.memory: 20Gi
+    requests.ephemeral-storage: 10Gi
+    limits.ephemeral-storage: 30Gi
+    requests.storage: 100Gi
+    persistentvolumeclaims: "6"
+    pods: "8"
+    services: "4"
+    services.nodeports: "2"
+    configmaps: "10"
+    secrets: "10"
+    count/jobs.batch: "4"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: ragbench-default-limits
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 500m
+        memory: 1Gi
+        ephemeral-storage: 1Gi
+      default:
+        cpu: "2"
+        memory: 4Gi
+        ephemeral-storage: 4Gi
+      min:
+        cpu: 50m
+        memory: 64Mi
+        ephemeral-storage: 64Mi
+      max:
+        cpu: "4"
+        memory: 12Gi
+        ephemeral-storage: 20Gi
+    - type: PersistentVolumeClaim
+      min:
+        storage: 16Mi
+      max:
+        storage: 50Gi

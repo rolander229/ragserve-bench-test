@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1
+ARG BASE_IMAGE=registry.example.com/ragbench@sha256:4220df4182d4ab59f45612d7b889afe3bd4b1704a579297c5c803ff9ac74731b
+
+FROM python:3.11-slim AS builder
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
+    PIP_DEFAULT_TIMEOUT=120
+WORKDIR /build
+RUN pip install --no-cache-dir build "setuptools>=68" wheel
+COPY pyproject.toml README.md ./
+COPY config ./config
+COPY src ./src
+RUN python -m build --wheel --no-isolation
+
+FROM ${BASE_IMAGE} AS gpu-base
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
+    PIP_DEFAULT_TIMEOUT=120
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /build/dist/ /tmp/wheels/
+COPY scripts /app/scripts
+RUN pip install --no-deps --force-reinstall /tmp/wheels/*.whl \
+    && pip install --no-cache-dir "av>=12.0.0" "librosa>=0.10.2" "soundfile>=0.12.1" \
+    && rm -rf /tmp/wheels
+
+FROM gpu-base AS embedding
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
+RUN pip uninstall -y torch torchvision transformers tokenizers \
+    && pip install --no-cache-dir \
+      torch==2.7.1 torchvision==0.22.1 \
+      --index-url ${TORCH_INDEX_URL}
+RUN pip install --no-cache-dir "transformers>=5.0.0" "tokenizers>=0.22.0"
+USER ragbench
+CMD ["python", "scripts/serve_embedding.py"]
+
+FROM gpu-base AS reranker
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
+RUN pip uninstall -y torch torchvision transformers tokenizers \
+    && pip install --no-cache-dir \
+      torch==2.7.1 torchvision==0.22.1 \
+      --index-url ${TORCH_INDEX_URL} \
+    && pip install --no-cache-dir \
+      transformers==4.47.1 tokenizers==0.21.0
+USER ragbench
+CMD ["python", "scripts/serve_reranker.py"]
+
+# GPU 版媒体预处理（SmolVLM 视觉描述 + 可选 whisper ASR）。
+# 依赖和 reranker 完全一致：SmolVLM 的 Idefics3 处理器在 transformers 5.x 里已被
+# AutoModelForVision2Seq 移除，所以这里也必须钉 4.47.1 / tokenizers 0.21.0。
+# 额外声明 poppler-utils 是因为 PDF 页由这一侧用 pdf2image 渲染成图：当前的 gpu-base
+# 镜像里已经有它（apt 会报 already the newest version），写出来是为了不让这个 target
+# 依赖一个碰巧成立的事实。
+#
+# 别指望 torch 那层能命中 cache-repo：kaniko 的缓存键包含前置层，而它上面就是
+# `pip install /tmp/wheels/*.whl`，源码一变这层就失效，torch 只能重下（1GB / triton
+# 155MB，集群里实测 ~3MB/s，约 8 分钟）。所以每次重建的预算要按这个量级估。
+FROM gpu-base AS media-preprocess
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip uninstall -y torch torchvision transformers tokenizers \
+    && pip install --no-cache-dir \
+      torch==2.7.1 torchvision==0.22.1 \
+      --index-url ${TORCH_INDEX_URL} \
+    && pip install --no-cache-dir \
+      transformers==4.47.1 tokenizers==0.21.0
+USER ragbench
+CMD ["python", "scripts/serve_media_preprocess.py"]

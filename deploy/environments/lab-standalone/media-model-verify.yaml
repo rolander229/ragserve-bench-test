@@ -1,0 +1,53 @@
+# One-shot verification for the pinned media model PVC. This is intentionally
+# kept as a manifest so operators can audit the exact marker check used before
+# enabling the worker.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ragbench-standalone-media-model-verify
+  namespace: ragbench-standalone
+  labels:
+    app.kubernetes.io/name: ragbench
+    app.kubernetes.io/instance: ragbench-standalone
+    app.kubernetes.io/component: media-model-verify
+  annotations:
+    sidecar.istio.io/inject: "false"
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: worker-01
+  imagePullSecrets:
+    - name: harbor-credentials
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+  containers:
+    - name: verify
+      image: registry.example.com/ragbench@sha256:23c2829470853170f8440bc18cef2b4e1d2898b45319dcc68d89a36769be1788
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -eux
+          echo '--- whisper marker ---'
+          cat /media-model/whisper-small/.ragbench-model-revision
+          echo '--- smolvlm marker ---'
+          cat /media-model/SmolVLM-500M-Instruct/.ragbench-model-revision
+          echo '--- model files ---'
+          find /media-model/whisper-small /media-model/SmolVLM-500M-Instruct -maxdepth 1 -type f -printf '%p %s\n' | sort
+          test "$(sed -n '1p' /media-model/whisper-small/.ragbench-model-revision)" = 'openai/whisper-small'
+          test "$(sed -n '2p' /media-model/whisper-small/.ragbench-model-revision)" = '973afd24965f72e36ca33b3055d56a652f456b4d'
+          test "$(sed -n '1p' /media-model/SmolVLM-500M-Instruct/.ragbench-model-revision)" = 'HuggingFaceTB/SmolVLM-500M-Instruct'
+          test "$(sed -n '2p' /media-model/SmolVLM-500M-Instruct/.ragbench-model-revision)" = 'a7da5b986cb59b408707209984f360a5f4ad7e47'
+          test -s /media-model/whisper-small/model.safetensors
+          test -s /media-model/SmolVLM-500M-Instruct/model.safetensors
+          echo 'media model markers and safetensors verified'
+          du -sh /media-model/whisper-small /media-model/SmolVLM-500M-Instruct
+      volumeMounts:
+        - {name: media-model, mountPath: /media-model, readOnly: true}
+  volumes:
+    - name: media-model
+      persistentVolumeClaim:
+        claimName: ragbench-standalone-media-model

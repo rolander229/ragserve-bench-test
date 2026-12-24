@@ -1,0 +1,400 @@
+# ragbench-gpu：自用的全量多服务环境（独立 Milvus 一套 + GPU embedding / reranker /
+# media-preprocess）。
+#
+# 历史：这个环境最初只是最小闭环（Milvus lite、reranker/媒体解析/生成全关），
+# 现在升级成完整链路。最小闭环那份配置见 git 历史（`git show HEAD~:deploy/environments/gpu/values.yaml`
+# 或任何引入本文件的提交之前）。
+#
+# 相比线上 ragbench-standalone 的差别：
+#   1. embedding 和 reranker 用 GPU 镜像并申请 nvidia.com/gpu（standalone 两个都是 CPU）；
+#      线上 reranker 跑 CPU 单次超 60s，`/queries` 直接 504 RERANK_TIMEOUT，这里换成 GPU；
+#   2. gateway / ingestion / retrieval 用 CPU 镜像 cpu-20260929；
+#   3. mediaPreprocess 打开并且也上 GPU（standalone 没部署这个组件）；
+#   4. ingestion 内存上限从线上的 512Mi 提到 1Gi（线上被 OOMKilled 杀过 153 次）。
+#
+# 镜像配对已核对：cpu-20260929-lazy-init 与 gpu-20260929-lazy-init 同出一批源码
+# （模态拆分），镜像内 src/embedding/modality.py 等的 sha256 与本地 HEAD 一致，
+# gRPC descriptor 也一致。reranker / media-preprocess 的镜像还是 09-26 / 09-29 那批，
+# 它们这次没有源码改动，不重建。
+#
+# cpu-20260929-lazy-init / gpu-20260929-lazy-init（2026-09-29 第二次构建）：
+#   - 只改了一处：src/embedding/__init__.py 把 EmbeddingService / ENTRY_POINTS 改成
+#     按需 import。原来一句 `from src.embedding import modality` 会把
+#     sentence_transformers -> sklearn / transformers / torch 整条链拖进进程，
+#     在容器里实测 15.8s —— 而健康探针是 `timeoutSeconds: 5`，于是 startupProbe 永远
+#     超时：embedding 五个副本之外，gateway / retrieval 的 liveness 被 5s 超时打成
+#     反复重启，ingestion 的 check_dependencies 直接抛 BackendUnavailable 退出。
+#     修完后探针整条 import ~1s。
+#
+# cpu-20260929-modality-split 相比 cpu-20260929-webui 的改动（2026-09-29）：
+#   - 按模态路由：gateway 的 GrpcEmbedder 和 ingestion worker 会读
+#     RAG_EMBEDDING_<MODALITY>_GRPC_TARGET，把每个输入发到对应的 embedding 副本；
+#   - 摄取侧的 chunk.modality -> embedding 模态映射（video_segment 走 video 副本，
+#     不再靠"PIL 帧元组"暗示）；
+#   - `except TimeoutError` -> `except asyncio.TimeoutError`（Python 3.10 上两者不是
+#     同一个类，原来的 batch loop 会被 timeout 打死）。
+#
+# cpu-20260929 相比 cpu-20260928 修掉的问题（2026-09-29 构建）：
+#   - 作业总时限（ExecutionContext）从硬编码的 120s 改成 config.ingestionJobTimeoutSeconds，
+#     否则任何超过 120s 的媒体预处理都会 deadline_exceeded。
+#
+# cpu-20260928 相比 cpu-20260907 修掉的问题（2026-09-28 构建）：
+#   - src/rpc/clients.py 里 `'str' object has no attribute 'parts'`，让 /queries 直接 500；
+#   - 补上 GET /documents、GET /jobs 两个列表接口和 Web UI。
+image:
+  repository: registry.example.com/ragbench
+  # cpu-20261005-multihop-webui：只换 CPU 侧三个组件（gateway / ingestion / retrieval），
+  # 里面是多跳检索 Step 1-3（max_rounds / stop_policy 的 L1-L3 停规则 / hop_trace /
+  # 跨跳 RRF 排序 / planner 降级到桩）+ 多跳评测题集与脚本 + WebUI 的多跳入口和轨迹表。
+  # 上一版 cpu-20261001-webui 的 WebUI 补全（audio/video 模态过滤、多模态 parts 面板、
+  # 逐 embedding 副本健康表）已包含在内。
+  # embedding / reranker / media-preprocess 各自用下面的 digest，不受这次升级影响。
+  tag: cpu-20261005-multihop-webui
+  digest: sha256:91dbfbee2784064c178e32aeffa30c54e386bd2d9056805dbebc8fda2da78ebd
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: harbor-credentials
+
+nodeSelector:
+  kubernetes.io/hostname: worker-01
+
+# worker-01 是共享节点（standalone / istio / otel-demo / gpu-operator 都在上面），
+# 一次全体冷启动（拆分后 5 个 embedder 同时装模型）会让整机 exec 探针成片超时：
+# 2026-09-29 的拆分 rollout（helm rev 22）里 postgres 的 `pg_isready`（K8s 默认
+# 1s 超时，26 小时里报过 26 次）、etcd 的 healthcheck.sh，以及五个 embedder /
+# reranker / media-preprocess / retrieval / ingestion 的 5s exec 探针一起超时，
+# 连 postgres、etcd 都被判死重启，ingestion 顶着 CrashLoopBackOff 重启 7 次才收敛。
+# 实测探针本身在健康态只要 1.0–2.3s（拆开量过：`python scripts/grpc_health.py`
+# 的 import 部分 ~1.0s），所以 15s 留了足够的抗抖动余量；liveness 再换成 tcpSocket
+# ——kubelet 直接 dial 端口，不 fork python、不走 containerd exec，节点卡顿也不误判。
+probes:
+  timeoutSeconds: 15
+  grpcLivenessTcpSocket: true
+  # gateway / retrieval / ingestion 的 startup 窗口：150s → 600s。rev 23 的冷启动里
+  # gateway 第 1 个容器跑了 178s 还没开始 listen（首启要现场编译字节码，同时节点在装
+  # 5 份模型），被 startup 探针杀掉重启了一次；第 2 个容器 46s 就起来了。这三个服务
+  # 不占 GPU，窗口放宽只是让"还没就绪"如实表现为 not ready，不影响别的 Pod。
+  startupPeriodSeconds: 10
+  startupFailureThreshold: 60
+
+# 顺带修掉音频摄取：镜像里 PYTHONDONTWRITEBYTECODE=1 会让 numba 的 cache locator
+# 失效，容器内 `import librosa` 直接抛 RuntimeError（tone.wav 上传必 failed，
+# 卡在 media-preprocess）。打开后探针进程也快一倍（字节码缓存写 /tmp）。
+pythonTuning:
+  enabled: true
+
+# 以下 requests 是按 worker-01 的剩余可分配 requests 抠出来的（升级时剩下约
+# 455m/3.2Gi，而 standalone 一套环境 + 其他人自己的负载已经吃掉 92% CPU）。
+# requests 只是调度记账，limits 才是真实上限，所以这里可以压得很低；
+# 全部加总约 395m，留 ~60m 余量。节点上还有别的命名空间在抢，改大之前先看
+# `kubectl describe node worker-01` 的 Allocated resources。
+
+persistence:
+  # ragbench-gpu-model 是升级前就在用的 embedding 模型卷，继续复用，不要重建。
+  model:
+    existingClaim: ragbench-gpu-model
+  # 多媒体模型卷（SmolVLM + whisper），见同目录 media-model-bootstrap.yaml。
+  mediaModel:
+    existingClaim: ragbench-gpu-media-model
+    size: 8Gi
+    storageClass: local-path
+  # 升级新增：reranker 模型卷，见同目录 reranker-model-bootstrap.yaml。
+  reranker:
+    existingClaim: ragbench-gpu-reranker-model
+    size: 12Gi
+    storageClass: local-path
+  # 只在 milvus.mode=lite 时使用；现在是 standalone，这个键留着满足 schema。
+  milvus:
+    size: 10Gi
+    storageClass: local-path
+
+gateway:
+  # 2026-11-12：补全 OpenAPI / Swagger 描述及 SSE、请求头和错误响应定义。
+  image:
+    repository: registry.example.com/ragbench
+    tag: cpu-20261112-swagger-fullsrc
+    digest: sha256:89934effba6f1ff8c1981e4ae5557ca2fdfc98a2071adc3bdb94c0de6a0ca512
+  generation:
+    # 主动验证生成后端，健康页按实际响应显示 ready / unavailable。
+    generationActiveProbe: true
+    generationProbeTimeoutSeconds: 5
+    # 2026-10-16：deepseek-flash 的文字与原图 API 探针均通过。
+    # 规划与生成共用此后端；小测关闭思考并限制输出预算。
+    generationBaseUrl: https://api.deepseek.com/v1
+    generationModel: deepseek-flash
+    generationTimeoutSeconds: 90
+    generationEnableVision: true
+    generationMaxTokens: 1024
+    generationExtraBody:
+      thinking:
+        type: disabled
+    generationApiKeySecret:
+      name: ragbench-gpu-generation
+      key: api-key
+  # 30083 是 ragbench-standalone，30085 是本环境（沿用升级前的值）。
+  service:
+    type: NodePort
+    port: 8000
+    nodePort: 30085
+  # /tmp 从 128Mi 提到 512Mi：pythonTuning 打开后 gateway 的 /tmp/pycache 就有 111M
+  # （实测），而 /tmp 还是上传落盘的暂存区（maxUploadBytes=10Mi），128Mi 只剩 17Mi
+  # 余量，超了 kubelet 会直接驱逐 Pod。ephemeral-storage 一起放宽，否则还是会被
+  # 驱逐阈值卡住。
+  tmpSizeLimit: 512Mi
+  # 2026-10-12 试过 worker 1 → 2：uvicorn 子进程起来后反复 "Child process died"
+  # （无 traceback，父进程存活、未 OOMKilled，怀疑两个子进程同时 import 的瞬时内存
+  # 峰值被 cgroup 杀掉），网关彻底不 Ready。已回退到 1 —— 单 worker 是本环境的
+  # 已知可用配置，并发稳定性改由探针超时 + 跑批看门狗兜底。
+  workers: 1
+  resources:
+    requests: {cpu: 25m, memory: 128Mi, ephemeral-storage: 128Mi}
+    limits: {cpu: 800m, memory: 1.5Gi, ephemeral-storage: 1Gi}
+
+embedding:
+  # 模态拆分：四种模态各一个副本 + 一个融合副本。五份跑的是同一个镜像、同一份权重，
+  # 只是 Pod 内的 RAG_EMBEDDING_MODALITY 被锁到一种模态 —— 同一段内容在哪个副本上
+  # 算，结果都一样（同一套权重、同一个 768 维空间）；换来的是四种模态的负载互不干扰，
+  # 也能各自扩缩。代价：每多一个副本多一份模型显存（实测冷启动 ~2 GiB）、一个
+  # nvidia.com/gpu 槽位和一份 CPU/RAM requests。
+  # composite 不能省：多部件查询（`POST /query` 的 parts）会把"文本+图+音"的融合项
+  # 发给它，砍掉这条路径整条不可用。
+  # video 不能省：摄取侧的 video_segment 是一组帧，必须走视频入口，砍掉它上传 mp4
+  # 会直接失败（请求会回退到 text 副本并收到 InvalidArgument）。
+  # 单个模态负载失控时（或想回收资源时）把对应值改成 0 即可，不必删这一整块。
+  modalities:
+    text: 1
+    image: 1
+    audio: 1
+    video: 1
+    composite: 1
+  # 节点 replicas 改成 8 以后，MPS 服务端的默认上限是 24 GiB/8 = 3 GiB，而本 Pod
+  # 实测已经吃到 4.7 GiB，不解除的话每次重启都会 CUDA OOM。语义见 README 坑 7。
+  mpsPinnedDeviceMemLimit: "none"   # 值非空即生效
+  image:
+    repository: registry.example.com/ragbench
+    # 这一版是拿 gpu-20260929-embedding 当 BASE_IMAGE 增量构建出来的（--target=gpu-base）：
+    # Harbor 项目配额只剩 ~2 GiB，整条 target=embedding 重新构建要再塞 3.9 GiB 的 torch
+    # 层进去（2026-09-29 真被拒过两次）。gpu-base 只装应用 wheel 和 av/librosa，
+    # torch / transformers 原样继承，推送时大层全部命中已存在的 blob。
+    tag: gpu-20260929-lazy-init
+    digest: sha256:eb042ffc74409eabe0ec62f53edb6a6e6bbadaaef5edb4db372e092f5ad25f46
+    pullPolicy: IfNotPresent
+  gpu:
+    enabled: true
+    resource: nvidia.com/gpu
+  resources:
+    requests: {cpu: 120m, memory: 1Gi}
+    limits: {cpu: "2", memory: 5Gi}
+
+retrieval:
+  image:
+    repository: registry.example.com/ragbench
+    tag: cpu-20261016-dual-view
+    digest: sha256:4e8d09bb6772ea40fb7930eee6671f2803a5679ebd7605e0e061fb4aae6d154f
+  # 升级前 Milvus lite 跑在这个容器里，所以内存给得多；现在 Milvus 独立成一套，
+  # 检索进程只是 RPC 客户端，requests/limits 都调小了。
+  resources:
+    requests: {cpu: 25m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+reranker:
+  dualView: true
+  retrievalRankWeight: 1.0
+  enabled: true
+  timeoutSeconds: 60
+  # 候选池默认值及上限：网关未显式指定 candidate_k 时也使用此值。
+  # 100 个文本候选在 GPU 上单次精排实测约 31s，
+  # 已经贴着 timeoutSeconds=60，图片候选更慢，不要再往上加。
+  maxCandidates: 50
+  # PDF 页整图进 reranker 时一页就要上千个 vision token，默认 1280 边长下两个候选
+  # 就把 reranker 打到 CUDA OOM（`/query/image` 和候选数多的文本查询都会中招）。
+  # 640 把单页 token 数压掉约 4 倍，实测能稳定跑完 10 个候选。
+  maxImageEdge: 640
+  # 解除 MPS 的 6 GiB/client 上限，否则图片精排贴着天花板跑（实测峰值 5864/6000 MiB）。
+  mpsPinnedDeviceMemLimit: "none"   # 值非空即生效，语义见 README 坑 7
+  image:
+    repository: registry.example.com/ragbench
+    tag: gpu-20261016-dual-view
+    digest: sha256:7c29604a92778e1f2cbbccbe4692484074c0a56f1a44025349e63cac64b13c07
+    pullPolicy: IfNotPresent
+  gpu:
+    enabled: true
+    resource: nvidia.com/gpu
+  resources:
+    requests: {cpu: 40m, memory: 512Mi}
+    limits: {cpu: "2", memory: 8Gi}
+
+ingestion:
+  # 每个 Embed RPC 的客户端超时是硬编码的 120s（src/ingestion/remote_worker.py:484），
+  # 而一个 8 页的 PDF 页批次在 omni embedding 上远超 120s，所以默认的 batch=8 对
+  # PDF 必然超时。拆成每页一个请求，让单次调用的耗时落回 120s 以内。
+  rpcBatchSize: 1
+  resources:
+    requests: {cpu: 25m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+# 打开它 PDF / 图片才进得来：ingestion 对 image/pdf_page 分段强制要求 derived_text
+# （src/ingestion/remote_worker.py:417），而这份文本只能由 SmolVLM 产生；之前没开
+# 这个组件，所以任何 PDF 都会以 "Derived text is required for image segment" 失败。
+mediaPreprocess:
+  enabled: true
+  # 同上：MediaPreprocess 实测 3.7 GiB，也超过 3 GiB/槽。
+  mpsPinnedDeviceMemLimit: "none"
+  # 换 GPU 镜像（Dockerfile.gpu 的 media-preprocess target）：torch cu128 +
+  # transformers 4.47.1 + poppler-utils。CPU 镜像能跑但一页 PDF 要 ~350s
+  # （SmolVLM fp32 在 CPU 上），14 页的论文就是 80 分钟，必然超时。
+  # 注意不能留空让模板 fallback：默认 fallback 到 embedding.image，那是
+  # transformers 5.x，AutoModelForVision2Seq 已被移除，一 import 就炸
+  # （src/ingestion/media_preprocess.py:118）。
+  image:
+    repository: registry.example.com/ragbench
+    tag: gpu-20260929-media-preprocess
+    digest: sha256:ce6f07282062fc3d2c46c1709567cae916c58080c5ae5cdc0a0622c9f2cf2667
+    pullPolicy: IfNotPresent
+  gpu:
+    enabled: true
+    resource: nvidia.com/gpu
+  # chart 默认 requests cpu 1，worker-01 已经没有 1 核的 requests 余量了（会 Pending）。
+  # SmolVLM 现在走 GPU 推理，主机侧只剩加载权重和渲染 PDF 页，真正吃的是显存。
+  #
+  # 2026-10-01 开 ASR：whisper-small 和 SmolVLM 同时常驻，主机侧冷启动峰值 3.2~4 GiB，
+  # 原来 4Gi 的 limits 会被 OOMKilled，所以提到 6Gi、requests 提到 1.5Gi。
+  # 显存侧 whisper fp32 权重 0.92 GiB，实测加进 media-preprocess 后总量仍在 24 GiB 内。
+  resources:
+    requests: {cpu: 100m, memory: 1.5Gi}
+    limits: {cpu: "2", memory: 6Gi}
+
+postgres:
+  # 这个 Secret 升级前就存在，继续复用。
+  secret:
+    name: ragbench-gpu-postgres
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+milvus:
+  # 升级点：lite -> standalone。lite 的库文件在 PVC ragbench-gpu-ragbench-milvus 上，
+  # 升级后不再挂载，老向量不会自动迁移，需要重新灌一次文档（见 README）。
+  enabled: true
+  mode: standalone
+  global:
+    imageRegistry: registry.example.com
+  cluster:
+    enabled: false
+  image:
+    all:
+      repository: registry.example.com/ragbench/milvus
+      tag: v2.2.13
+      pullPolicy: IfNotPresent
+      digest: sha256:a3a55e1c1497e33b197ab130f540aa28ec45799cb371180c4198cf60d28a9160
+    tools:
+      repository: registry.example.com/ragbench/milvus-config-tool
+      tag: v0.1.1
+      pullPolicy: IfNotPresent
+      digest: sha256:641f7f44752350c68763feea0993171a18aca2c3b66161b50df6e76649c8d297
+  standalone:
+    replicas: 1
+    resources:
+      requests: {cpu: 90m, memory: 1Gi}
+      limits: {cpu: "1", memory: 2Gi}
+    persistence:
+      enabled: true
+      persistentVolumeClaim:
+        storageClass: local-path
+        size: 10Gi
+  etcd:
+    replicaCount: 1
+    resources:
+      requests: {cpu: 10m, memory: 128Mi}
+      limits: {cpu: 300m, memory: 512Mi}
+    image:
+      repository: ragbench/etcd
+      tag: 3.5.5-r2
+      pullPolicy: IfNotPresent
+      digest: sha256:102aac62827b402b9f66a53fd10299c8bcf352740ece6721418f1ff230a7f225
+    persistence:
+      enabled: true
+      size: 5Gi
+      storageClass: local-path
+  minio:
+    mode: standalone
+    replicas: 1
+    resources:
+      requests: {cpu: 10m, memory: 256Mi}
+      limits: {cpu: 500m, memory: 1Gi}
+    image:
+      repository: registry.example.com/ragbench/minio
+      tag: RELEASE.2023-03-20T20-16-18Z
+      pullPolicy: IfNotPresent
+      digest: sha256:b36662dc531302f93d0ac2f4f05ae36b877e8d0d1e9b52d5c5d8f17e955b6789
+    persistence:
+      enabled: true
+      size: 10Gi
+      storageClass: local-path
+  pulsar:
+    enabled: false
+
+config:
+  imageTextRetrievalEnabled: true
+  device: cuda
+  # 一次 gRPC 调用要处理整个文件（这份 2609.09233v1.pdf 有 14 页），客户端默认
+  # 120s 在 GPU 上够用但余量不大，给到 300s 避免第一次调用（含 CUDA 初始化）边缘超时。
+  mediaPreprocessTimeoutSeconds: 300
+  # 真正卡住 PDF 的是这个：ingestion 每个作业的 ExecutionContext 硬编码 120s 过期，
+  # 而 media-preprocess 的单次调用取 min(mediaPreprocessTimeoutSeconds, 剩余时间)，
+  # 所以上面写 300 也没用。实测 SmolVLM 在 GPU 上 ~19s/页（CPU 是 ~350s/页），
+  # 14 页要 ~270s，120s 必然 deadline_exceeded。这里放到 900s（≈45 页的余量）。
+  # 实测：14 页 PDF 在 96 DPI / batch=1 下总共 870s（其中预处理 ~280s、逐页 embedding
+  # ~40s/页），900s 只剩 3% 余量。给到 1800s，让几十页的文档也能一次过。
+  ingestionJobTimeoutSeconds: 1800
+  embeddingModel: jinaai/jina-embeddings-v5-omni-nano-retrieval
+  modelRevision: 1aaf4d00a5959bdd9fc88108cc0cfb8a5863320c
+  modelPath: /models/jina-embeddings-v5-omni-nano-retrieval
+  pipelineRevision: ragbench-single-round-v1
+  textChunkSize: 512
+  textChunkOverlap: 128
+  # 96 DPI -> 816x1056：SmolVLM 侧本来就会缩到 512，caption 质量基本不变；
+  # embedding 侧的像素量降到 1/4.3，这是 PDF 能入库的关键。
+  pdfDpi: 96
+  # 多媒体开关。这两个值要同时被 gateway 和 media-preprocess 读到，两边必须一致：
+  # gateway 拿它决定收不收这类文件，media-preprocess 拿它决定加载哪个模型。
+  #
+  # vision 开：PDF 页和图片要靠 SmolVLM 产出 derived_text，这是 PDF 能入库的前提。
+  # asr 于 2026-10-01 打开：whisper-small 权重本来就在卷里（/models/whisper-small，927 MiB），
+  # 镜像也早就带齐了 ffmpeg/librosa/transformers（Dockerfile.gpu 的 gpu-base + media-preprocess
+  # target），所以这次只改了 ConfigMap 里的开关和上面的内存 limits，没有重建任何镜像。
+  # 配合改动：mediaPreprocess.resources.limits.memory 4Gi -> 6Gi（见上）。
+  #
+  # 注意：这个值挂在 .Values.config 下，而所有 Deployment 的 checksum/config 注解都包含
+  # .Values.config，所以改它会滚动重启全部 10 个应用 Deployment（含 5 个 embedding 副本）。
+  # 全部是 Recreate 策略，不会瞬时时双份占显存；实测整轮约 10~15 分钟。
+  mediaEnableVision: true
+  mediaEnableAsr: true
+  # 指向卷里的本地路径。SmolVLMVision 是 local_files_only 加载、启动时还会把
+  # HF_HUB_OFFLINE 强制成 1（src/ingestion/media_preprocess.py:120），写 HF 模型 id
+  # 是拉不到的。
+  mediaVisionModel: /models/SmolVLM-500M-Instruct
+  mediaAsrModel: /models/whisper-small
+  # 升级点：从 /data/milvus/ragbench.db（lite）换成独立 Milvus 服务。
+  vectorStoreUri: http://ragbench-gpu-milvus:19530
+  metadataBackend: postgres
+  objectStoreBackend: postgres
+  # gateway 的 /health/ready 在 remote 模式下把 generation 当硬依赖
+  # （src/serving/routes.py:833），baseUrl 留空会让 gateway 永远 0/1、Service 没有 endpoint。
+  # active_probe 默认关闭，不会真的去探测。
+  #
+  # 换成 DeepSeek：原来的 generation.example.com 需要 Bearer token，而本环境没有
+  # 对应的 Secret，`/queries` 走到生成那步会被 401 打回（2026-09-28 实测不带 key
+  # 和带假 key 都是 401）。DeepSeek 是 OpenAI 兼容接口，已从集群内实测连通。
+  # 密钥本体放在 Secret ragbench-gpu-generation 里，不写进本文件（这是个会被提交的文件）。
+  # 公共旧基线；本环境 Gateway 的有效生成配置由上方 gateway.generation 覆盖为视觉后端。
+  generationBaseUrl: https://api.deepseek.com/v1
+  generationModel: deepseek-chat
+  generationGrpcTarget: ""
+  generationApiKeySecret:
+    name: ragbench-gpu-generation
+    key: api-key
+  # L2（饱和度）停止策略阈值。集群里是当初用 --set 加上的 0.83，values.yaml 一直缺，
+  # 一旦 helm upgrade 就会把它丢掉（配置漂移）。这里补齐，与集群现值一致。
+  multihopSaturationThreshold: "0.83"

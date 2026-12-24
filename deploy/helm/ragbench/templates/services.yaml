@@ -1,0 +1,66 @@
+apiVersion: v1
+kind: Service
+metadata: {name: {{ include "ragbench.fullname" . }}-gateway}
+spec:
+  type: {{ .Values.gateway.service.type }}
+  selector: {app.kubernetes.io/component: gateway, app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports:
+    - name: http
+      port: {{ .Values.gateway.service.port }}
+      targetPort: http
+      {{- if and (eq .Values.gateway.service.type "NodePort") .Values.gateway.service.nodePort }}
+      nodePort: {{ .Values.gateway.service.nodePort }}
+      {{- end }}
+{{- if empty .Values.embedding.modalities }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ include "ragbench.fullname" . }}-embedding}
+spec:
+  selector: {app.kubernetes.io/component: embedding, app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports: [{name: grpc, port: {{ .Values.embedding.port }}, targetPort: grpc}]
+{{- else }}
+{{- range $modality, $replicas := .Values.embedding.modalities }}
+{{- if gt (int $replicas) 0 }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ include "ragbench.fullname" $ }}-embedding-{{ $modality }}}
+spec:
+  selector: {app.kubernetes.io/component: {{ printf "embedding-%s" $modality }}, app.kubernetes.io/instance: {{ $.Release.Name }}}
+  ports: [{name: grpc, port: {{ $.Values.embedding.port }}, targetPort: grpc}]
+{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ include "ragbench.fullname" . }}-retrieval}
+spec:
+  selector: {app.kubernetes.io/component: retrieval, app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports: [{name: grpc, port: {{ .Values.retrieval.port }}, targetPort: grpc}]
+{{- if .Values.mediaPreprocess.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ include "ragbench.fullname" . }}-media-preprocess}
+spec:
+  selector: {app.kubernetes.io/component: media-preprocess, app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports: [{name: grpc, port: {{ .Values.mediaPreprocess.port }}, targetPort: grpc}]
+{{- end }}
+{{- if .Values.reranker.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ include "ragbench.fullname" . }}-reranker}
+spec:
+  selector: {app.kubernetes.io/component: reranker, app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports: [{name: grpc, port: {{ .Values.reranker.port }}, targetPort: grpc}]
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ include "ragbench.fullname" . }}-postgres}
+spec:
+  selector: {app.kubernetes.io/component: postgres, app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports: [{name: postgres, port: 5432, targetPort: postgres}]

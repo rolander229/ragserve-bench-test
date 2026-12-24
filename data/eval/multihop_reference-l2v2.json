@@ -1,0 +1,60 @@
+{
+  "schema": "ragbench-multihop-reference/v1",
+  "run_id": "multihop_hotpot200-l2v2",
+  "scorer_version": "2",
+  "dataset": "data/hotpot/questions.jsonl",
+  "source": "results/eval/multihop_hotpot200-l2v2.jsonl, results/eval/multihop_hotpot200-l2v2-mhfix.jsonl",
+  "notes": "Pinned quality anchors for the effectiveness gate, one row per (stop_policy, max_rounds, generation_model). Regenerate only when an anchor is intentionally re-baselined; the headline check is answer_accuracy / reference >= 1 - tolerance. A run whose model has no row here is reported as 'not gated' rather than as a regression. Row 1 = deepseek-chat @ api.deepseek.com, reranker maxCandidates=10, gateway image cpu-20261005 (2026-10-10). Row 2 = qwen3.7-flash @ the vision-capable MaaS endpoint, reranker maxCandidates=100, gateway image cpu-20261011-multihop-order (2026-10-11); it is lower on purpose, not a regression: swapping the answer model costs 0.865->0.805 accuracy and 307.6->213.3 answer chars, while the gateway code change alone is neutral (0.810 vs 0.805, 8 up / 7 down paired flips, see results/eval/multihop_hotpot200-l2v2-prefix.jsonl).",
+  "summaries": [
+    {
+      "stop_policy": "l2",
+      "max_rounds": 2,
+      "generation_model": "deepseek-chat",
+      "cases": 200,
+      "errors": 0,
+      "scored_cases": 200,
+      "answer_coverage": 1.0,
+      "error_rate": 0.0,
+      "answered_cases": 200,
+      "mean_answer_chars": 307.6,
+      "median_answer_chars": 266.5,
+      "bridge_recall": 0.805,
+      "answer_recall": 0.795,
+      "answer_accuracy": 0.865,
+      "planner_degraded_rate": 0.0,
+      "avg_hops": 2,
+      "stop_reasons": {
+        "max_rounds": 192,
+        "converged": 8
+      },
+      "latency_p50_ms": 29065.0,
+      "latency_p95_ms": 29918.3,
+      "latency_p99_ms": 30128.1
+    },
+    {
+      "stop_policy": "l2",
+      "max_rounds": 2,
+      "generation_model": "qwen3.7-flash",
+      "cases": 200,
+      "errors": 0,
+      "scored_cases": 200,
+      "answer_coverage": 1.0,
+      "error_rate": 0.0,
+      "answered_cases": 200,
+      "mean_answer_chars": 213.3,
+      "median_answer_chars": 196.5,
+      "bridge_recall": 0.8,
+      "answer_recall": 0.785,
+      "answer_accuracy": 0.805,
+      "planner_degraded_rate": 0.01,
+      "avg_hops": 2,
+      "stop_reasons": {
+        "max_rounds": 191,
+        "converged": 9
+      },
+      "latency_p50_ms": 36819.4,
+      "latency_p95_ms": 68972.4,
+      "latency_p99_ms": 78476.8
+    }
+  ]
+}

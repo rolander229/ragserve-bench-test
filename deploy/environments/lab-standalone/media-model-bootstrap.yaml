@@ -1,0 +1,114 @@
+# Pinned ASR and vision-language models for the standalone media worker.
+# This PVC is separate from the Omni embedding PVC because the media worker
+# loads Whisper and SmolVLM with a different runtime and lifecycle.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ragbench-standalone-media-model
+  namespace: ragbench-standalone
+  labels:
+    app.kubernetes.io/name: ragbench
+    app.kubernetes.io/instance: ragbench-standalone
+    app.kubernetes.io/component: media-model
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ragbench-standalone-media-model-download
+  namespace: ragbench-standalone
+  labels:
+    app.kubernetes.io/name: ragbench
+    app.kubernetes.io/instance: ragbench-standalone
+    app.kubernetes.io/component: media-model-bootstrap
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ragbench
+        app.kubernetes.io/instance: ragbench-standalone
+        app.kubernetes.io/component: media-model-bootstrap
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/hostname: worker-01
+      imagePullSecrets:
+        - name: harbor-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: downloader
+          # The Harbor bootstrap image includes huggingface_hub. The inline
+          # downloader keeps this manifest usable before a newly built app
+          # image containing the latest scripts/download_model.py is pushed.
+          image: registry.example.com/ragbench@sha256:23c2829470853170f8440bc18cef2b4e1d2898b45319dcc68d89a36769be1788
+          imagePullPolicy: Always
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              rm -rf /models/whisper-small /models/SmolVLM-500M-Instruct
+              python -c '
+              from pathlib import Path
+              from huggingface_hub import snapshot_download
+
+              model_id = "openai/whisper-small"
+              revision = "973afd24965f72e36ca33b3055d56a652f456b4d"
+              output = Path("/models/whisper-small")
+              snapshot_download(
+                  repo_id=model_id,
+                  revision=revision,
+                  local_dir=output,
+                  allow_patterns=["*.json", "*.txt", "*.safetensors"],
+              )
+              (output / ".ragbench-model-revision").write_text(
+                  f"{model_id}\n{revision}\n", encoding="utf-8"
+              )
+              '
+              python -c '
+              from pathlib import Path
+              from huggingface_hub import snapshot_download
+
+              model_id = "HuggingFaceTB/SmolVLM-500M-Instruct"
+              revision = "a7da5b986cb59b408707209984f360a5f4ad7e47"
+              output = Path("/models/SmolVLM-500M-Instruct")
+              snapshot_download(
+                  repo_id=model_id,
+                  revision=revision,
+                  local_dir=output,
+                  allow_patterns=["*.json", "*.txt", "*.py", "*.safetensors"],
+              )
+              (output / ".ragbench-model-revision").write_text(
+                  f"{model_id}\n{revision}\n", encoding="utf-8"
+              )
+              '
+          env:
+            - {name: HOME, value: /tmp/home}
+            - {name: XDG_CACHE_HOME, value: /tmp/cache}
+            - {name: HF_HOME, value: /tmp/huggingface}
+            - {name: HF_HUB_DISABLE_XET, value: "1"}
+            - {name: HF_HUB_OFFLINE, value: "0"}
+            - {name: TRANSFORMERS_OFFLINE, value: "0"}
+            - {name: HF_ENDPOINT, value: https://hf-mirror.com}
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "1", memory: 2Gi}
+          volumeMounts:
+            - {name: model, mountPath: /models}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: ragbench-standalone-media-model
+        - {name: tmp, emptyDir: {}}
