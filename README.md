@@ -644,3 +644,5 @@ docker build -t ragbench .
 控制面、数据面和 Kubernetes 集群快照见[技术架构与集群说明](docs/TECHNICAL_ARCHITECTURE.md)。
 部署目录的用途见[部署配置说明](deploy/README.md)。
 已实现形态的逐块图示见[实际实现架构图](docs/IMPLEMENTED_ARCHITECTURE.md)。
+完整项目指南（环境准备、本地运行、Kubernetes 部署、基准测试与产物解读）见
+[OnlineRAGServe Benchmark 文档](docs/OnlineRAGServeBenchmark.md)。
